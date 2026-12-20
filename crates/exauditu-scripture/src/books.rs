@@ -1,7 +1,7 @@
 //! The 66 books, their names as shown, and the spellings, abbreviations and
 //! common mishearings that name them.
 
-use crate::versification::VERSIFICATION;
+use crate::versification::{Versification, BOOK_NAMES};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NameKind {
@@ -168,7 +168,7 @@ pub(crate) struct BookTable {
 }
 
 fn number_prefix(book: usize) -> Option<u8> {
-    let n = VERSIFICATION[book].0;
+    let n = BOOK_NAMES[book];
     match n.as_bytes()[0] {
         c @ b'1'..=b'3' if n.as_bytes().get(1) == Some(&b' ') => Some(c - b'0'),
         _ => None,
@@ -261,37 +261,28 @@ impl BookTable {
 
 /// The display name of a book, "Psalms" shown as "Psalm" for a single psalm.
 pub fn book_name(book: usize) -> &'static str {
-    VERSIFICATION[book].0
+    Versification::English.book_name(book)
 }
 
 pub fn book_count() -> usize {
-    VERSIFICATION.len()
+    Versification::English.book_count()
 }
 
 pub fn chapter_count(book: usize) -> usize {
-    VERSIFICATION[book].1.len()
+    Versification::English.chapter_count(book)
 }
 
 /// Verses in a chapter (1-based chapter), or 0 if the chapter does not exist.
 pub fn verse_count(book: usize, chapter: u16) -> u16 {
-    let ch = VERSIFICATION[book].1;
-    if chapter == 0 || chapter as usize > ch.len() {
-        0
-    } else {
-        ch[chapter as usize - 1]
-    }
+    Versification::English.verse_count(book, chapter)
 }
 
 /// Books with a single chapter, where "Jude 3" means Jude 1:3.
 pub fn is_single_chapter(book: usize) -> bool {
-    chapter_count(book) == 1
+    Versification::English.is_single_chapter(book)
 }
 
 /// Find a book by name, for callers that parse a reference string.
 pub fn book_index(name: &str) -> Option<usize> {
-    let n = name.trim().to_lowercase();
-    VERSIFICATION
-        .iter()
-        .position(|(b, _)| b.to_lowercase() == n)
-        .or_else(|| if n == "psalm" { Some(18) } else { None })
+    Versification::English.book_index(name)
 }

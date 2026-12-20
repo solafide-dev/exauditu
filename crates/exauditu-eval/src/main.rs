@@ -1,17 +1,17 @@
-//! ex-auditu-eval: run the Bible reference detector over transcripts.
+//! exauditu-eval: run the Bible reference detector over transcripts.
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use ex_auditu_scripture::{Detector, Kind, Options, TimedSegment};
+use exauditu_scripture::{Detector, Kind, Options, TimedSegment};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Parser)]
 #[command(
-    name = "ex-auditu-eval",
+    name = "exauditu-eval",
     version,
-    about = "Run the Ex Auditu Bible reference detector over transcripts or text"
+    about = "Run the ExAuditu Bible reference detector over transcripts or text"
 )]
 struct Cli {
     #[command(subcommand)]

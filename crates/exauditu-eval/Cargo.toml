@@ -1,17 +1,17 @@
 [package]
-name = "ex-auditu-eval"
-description = "Ex Auditu: runs the Bible reference detector over ChurchKit transcripts and saved text, for evaluation"
+name = "exauditu-eval"
+description = "ExAuditu: runs the Bible reference detector over ChurchKit transcripts and saved text, for evaluation"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "ex-auditu-eval"
+name = "exauditu-eval"
 path = "src/main.rs"
 
 [dependencies]
-ex-auditu-scripture = { path = "../ex-auditu-scripture" }
+exauditu-scripture = { path = "../exauditu-scripture" }
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

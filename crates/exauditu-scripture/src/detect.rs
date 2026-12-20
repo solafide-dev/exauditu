@@ -1,6 +1,7 @@
 //! Finding Bible references in text.
 
 use crate::books::*;
+use crate::versification::Versification;
 use serde::Serialize;
 use std::sync::OnceLock;
 
@@ -49,6 +50,10 @@ pub struct Reference {
     /// Start time in seconds, when the input was timed segments.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub time: Option<f64>,
+    /// True when a range end ran past the chapter or book's length and was
+    /// clamped to the last valid verse or chapter.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub clamped: bool,
     /// Short note on how the match was read, for evaluation.
     pub note: String,
 }
@@ -74,6 +79,9 @@ pub struct Options {
     /// Treat "John 316" (a chapter and verse run together by the transcriber)
     /// as "John 3:16" when the whole number is not a chapter.
     pub split_joined_numbers: bool,
+    /// Versification tradition used to check chapter and verse counts.
+    /// Defaults to `Versification::English`.
+    pub versification: Versification,
 }
 
 impl Default for Options {
@@ -83,6 +91,7 @@ impl Default for Options {
             continuation_window_chars: 12000,
             relative_verses: true,
             split_joined_numbers: true,
+            versification: Versification::default(),
         }
     }
 }
@@ -815,21 +824,31 @@ struct VerseRun {
     extra: Vec<Point>,
     next: usize,
     ranged: bool,
+    clamped: bool,
 }
 
-fn read_verse_tail(toks: &[Tok], mut i: usize, book: usize, chapter: u16, first: u16) -> VerseRun {
+fn read_verse_tail(
+    toks: &[Tok],
+    mut i: usize,
+    book: usize,
+    chapter: u16,
+    first: u16,
+    vers: Versification,
+) -> VerseRun {
     let mut run = VerseRun {
         last: first,
         last_chapter: chapter,
         extra: Vec::new(),
         next: i,
         ranged: false,
+        clamped: false,
     };
+    let max_chapters = vers.chapter_count(book) as u16;
     while let Some((conn, k)) = read_connector(toks, i) {
         // "through the end of the chapter"
         if conn == Conn::Range {
             if let Some(n) = read_end_of_chapter(toks, k) {
-                let vc = verse_count(book, run.last_chapter);
+                let vc = vers.verse_count(book, run.last_chapter);
                 if vc > 0 {
                     run.last = vc;
                     run.ranged = true;
@@ -848,9 +867,16 @@ fn read_verse_tail(toks: &[Tok], mut i: usize, book: usize, chapter: u16, first:
         let mut next_verse = v as u16;
         if conn == Conn::Range {
             if let Some(c) = toks.get(nk) {
-                if (c.is_punct(':') || c.is_punct('.')) && c.start == toks[nk - 1].end {
+                if (c.is_punct(':') || c.is_punct('.'))
+                    && c.start == toks[nk - 1].end
+                    && toks.get(nk + 1).map(|t| t.start == c.end).unwrap_or(false)
+                {
                     if let Some(m) = read_number(toks, nk + 1) {
-                        if v as usize <= chapter_count(book) && m.value >= 1 {
+                        if m.digits
+                            && v >= run.last_chapter as u32
+                            && m.value >= 1
+                            && m.value <= 200
+                        {
                             next_chapter = v as u16;
                             next_verse = m.value as u16;
                             nk = m.next;
@@ -860,7 +886,14 @@ fn read_verse_tail(toks: &[Tok], mut i: usize, book: usize, chapter: u16, first:
             }
         }
         if next_chapter == run.last_chapter {
-            if next_verse > verse_count(book, next_chapter) {
+            let vc = vers.verse_count(book, next_chapter);
+            if next_verse > vc {
+                if conn == Conn::Range && vc >= run.last {
+                    run.last = vc;
+                    run.ranged = true;
+                    run.clamped = true;
+                    run.next = nk;
+                }
                 break;
             }
             if conn == Conn::List && next_verse > run.last + 1 {
@@ -872,20 +905,35 @@ fn read_verse_tail(toks: &[Tok], mut i: usize, book: usize, chapter: u16, first:
                 run.next = nk;
                 i = nk;
                 continue;
-            } else if conn == Conn::List && next_verse <= run.last {
-                break;
-            } else if false {
-                run.extra.push(Point {
-                    chapter: next_chapter,
-                    verse: Some(next_verse),
-                });
-            } else if next_verse < run.last && conn == Conn::Range {
+            } else if (conn == Conn::List && next_verse <= run.last)
+                || (conn == Conn::Range && next_verse < run.last)
+            {
                 break;
             }
-        } else if next_chapter > chapter_count(book) as u16
-            || next_verse > verse_count(book, next_chapter)
-        {
+        } else if next_chapter < run.last_chapter {
             break;
+        } else if next_chapter > max_chapters {
+            if conn == Conn::Range && max_chapters >= run.last_chapter {
+                let last_vc = vers.verse_count(book, max_chapters);
+                run.last_chapter = max_chapters;
+                run.last = last_vc;
+                run.ranged = true;
+                run.clamped = true;
+                run.next = nk;
+            }
+            break;
+        } else {
+            let vc = vers.verse_count(book, next_chapter);
+            if next_verse > vc {
+                if conn == Conn::Range && vc > 0 {
+                    run.last_chapter = next_chapter;
+                    run.last = vc;
+                    run.ranged = true;
+                    run.clamped = true;
+                    run.next = nk;
+                }
+                break;
+            }
         }
         run.last = next_verse;
         run.last_chapter = next_chapter;
@@ -962,8 +1010,12 @@ impl Detector {
             return None;
         }
 
-        let single = is_single_chapter(book);
-        let chapters = chapter_count(book) as u16;
+        let vers = self.opts.versification;
+        let single = vers.is_single_chapter(book);
+        let chapters = vers.chapter_count(book) as u16;
+        if chapters == 0 {
+            return None;
+        }
 
         let mut chapter: u16;
         let mut verse: Option<u16> = None;
@@ -1017,7 +1069,7 @@ impl Detector {
                         if c >= 1
                             && c <= chapters
                             && vv >= 1
-                            && vv <= verse_count(book, c)
+                            && vv <= vers.verse_count(book, c)
                             && !s[cut..].starts_with('0')
                         {
                             split = Some((c, vv));
@@ -1038,7 +1090,7 @@ impl Detector {
             return None;
         }
         if let Some(vv) = verse {
-            if vv < 1 || vv > verse_count(book, chapter) {
+            if vv < 1 || vv > vers.verse_count(book, chapter) {
                 return None;
             }
         }
@@ -1048,6 +1100,7 @@ impl Detector {
         let mut end_verse: Option<u16>;
         let mut extra: Vec<Point> = Vec::new();
         let mut chapter_range_end: Option<u16> = None;
+        let mut clamped = false;
 
         if verse.is_none() {
             let mut j = next;
@@ -1086,8 +1139,8 @@ impl Detector {
                 } else if t.is_word("and") && !single && verse.is_none() {
                     // "Micah 6 and 8": a verse only when the number cannot be a chapter.
                     if let Some(m) = read_number(toks, j + 1) {
-                        if m.value as usize > chapter_count(book)
-                            && (m.value as u16) <= verse_count(book, chapter)
+                        if m.value as usize > vers.chapter_count(book)
+                            && (m.value as u16) <= vers.verse_count(book, chapter)
                         {
                             sep_kind = 5;
                             j += 1;
@@ -1137,7 +1190,7 @@ impl Detector {
                     let vv = m.value as u16;
                     let ok_digits = sep_kind != 4 || m.digits || !m.ordinal;
                     // A space-separated second number that is followed by more digits is not a verse.
-                    if ok_digits && vv >= 1 && vv <= verse_count(book, chapter) {
+                    if ok_digits && vv >= 1 && vv <= vers.verse_count(book, chapter) {
                         verse = Some(vv);
                         next = m.next;
                         if sep_kind == 3 || sep_kind == 4 {
@@ -1154,11 +1207,12 @@ impl Detector {
 
         // Verse tail (ranges and lists), or chapter ranges.
         if let Some(fv) = verse {
-            let run = read_verse_tail(toks, next, book, chapter, fv);
+            let run = read_verse_tail(toks, next, book, chapter, fv, vers);
             end_verse = Some(run.last);
             end_chapter = run.last_chapter;
             extra = run.extra;
             next = run.next;
+            clamped |= run.clamped;
             let _ = run.ranged;
         } else if toks.get(next).map(|t| t.is_dash()).unwrap_or(false) && verse.is_none() && !single
         {
@@ -1174,19 +1228,27 @@ impl Detector {
                 })
                 .unwrap_or(false);
             let beyond_chapters = m
-                .map(|m| m.value as usize > chapter_count(book))
+                .map(|m| m.value as usize > vers.chapter_count(book))
                 .unwrap_or(false);
             if let (Some(m), true) = (m, three || beyond_chapters) {
                 let v2 = m.value as u16;
-                if v2 >= 1 && v2 <= verse_count(book, chapter) {
+                if v2 >= 1 && v2 <= vers.verse_count(book, chapter) {
                     verse = Some(v2);
-                    let run = read_verse_tail(toks, m.next, book, chapter, v2);
+                    let run = read_verse_tail(toks, m.next, book, chapter, v2, vers);
                     end_verse = Some(run.last);
                     end_chapter = run.last_chapter;
                     extra = run.extra;
                     next = run.next;
+                    clamped |= run.clamped;
                     conf -= 0.1;
                     notes.push("hyphen as chapter-verse separator");
+                } else if !three && m.value > chapter as u32 && m.value <= 200 {
+                    // Chapter range past the book's end (e.g. "Genesis 48-55", where 55 is also > verse count of ch 48).
+                    clamped = true;
+                    if chapters > chapter {
+                        chapter_range_end = Some(chapters);
+                    }
+                    next = m.next;
                 }
             } else if let Some((conn, k)) = read_connector(toks, next) {
                 if conn == Conn::Range {
@@ -1195,10 +1257,18 @@ impl Detector {
                         kk += 1;
                     }
                     if let Some(m) = read_number(toks, kk) {
-                        let c2 = m.value as u16;
-                        if c2 > chapter && c2 <= chapters {
-                            chapter_range_end = Some(c2);
-                            next = m.next;
+                        if m.value > chapter as u32 && m.value <= 200 {
+                            let c2 = m.value as u16;
+                            if c2 <= chapters {
+                                chapter_range_end = Some(c2);
+                                next = m.next;
+                            } else {
+                                clamped = true;
+                                if chapters > chapter {
+                                    chapter_range_end = Some(chapters);
+                                }
+                                next = m.next;
+                            }
                         }
                     }
                 }
@@ -1211,10 +1281,18 @@ impl Detector {
                     kk += 1;
                 }
                 if let Some(m) = read_number(toks, kk) {
-                    let c2 = m.value as u16;
-                    if c2 > chapter && c2 <= chapters {
-                        chapter_range_end = Some(c2);
-                        next = m.next;
+                    if m.value > chapter as u32 && m.value <= 200 {
+                        let c2 = m.value as u16;
+                        if c2 <= chapters {
+                            chapter_range_end = Some(c2);
+                            next = m.next;
+                        } else {
+                            clamped = true;
+                            if chapters > chapter {
+                                chapter_range_end = Some(chapters);
+                            }
+                            next = m.next;
+                        }
                     }
                 }
             }
@@ -1245,6 +1323,10 @@ impl Detector {
         if verse.is_none() && chapter_range_end.is_none() {
             conf -= 0.05;
         }
+        if clamped {
+            conf -= 0.15;
+            notes.push("clamped");
+        }
         let _ = parsed.confidence;
         let _ = &parsed.note;
         let r = Reference {
@@ -1260,6 +1342,7 @@ impl Detector {
             confidence: conf.clamp(0.0, 1.0),
             kind: Kind::Explicit,
             time: times[bi],
+            clamped,
             note: notes.join(", "),
         };
         let ctx = Context {
@@ -1280,7 +1363,12 @@ impl Detector {
 }
 
 /// "of 21", "of chapter 2", "in chapter 4" after a verse number: the chapter is named after the verse.
-fn read_of_chapter(toks: &[Tok], i: usize, book: usize) -> Option<(u16, usize)> {
+fn read_of_chapter(
+    toks: &[Tok],
+    i: usize,
+    book: usize,
+    vers: Versification,
+) -> Option<(u16, usize)> {
     let t = toks.get(i)?;
     if !(t.is_word("of") || t.is_word("in")) {
         return None;
@@ -1296,7 +1384,7 @@ fn read_of_chapter(toks: &[Tok], i: usize, book: usize) -> Option<(u16, usize)> 
         return None;
     }
     let ch = n.value as u16;
-    if ch < 1 || ch > chapter_count(book) as u16 {
+    if ch < 1 || ch > vers.chapter_count(book) as u16 {
         return None;
     }
     Some((ch, n.next))
@@ -1305,7 +1393,7 @@ fn read_of_chapter(toks: &[Tok], i: usize, book: usize) -> Option<(u16, usize)> 
 /// A book named after a continuation: "verse 20 in Jude", "verse 11 in chapter 11 of Hebrews",
 /// "chapter 12 of Hebrews", "verse 3 back in Genesis chapter 4".
 /// Returns (book, chapter if named, next token).
-fn book_after(toks: &[Tok], i: usize) -> Option<(usize, Option<u16>, usize)> {
+fn book_after(toks: &[Tok], i: usize, vers: Versification) -> Option<(usize, Option<u16>, usize)> {
     let mut k = i;
     let mut skipped = 0;
     let mut saw_prep = false;
@@ -1376,7 +1464,7 @@ fn book_after(toks: &[Tok], i: usize) -> Option<(usize, Option<u16>, usize)> {
         if let Some(n) = read_number(toks, q) {
             if n.digits || !n.ordinal {
                 let c = n.value as u16;
-                if c >= 1 && c <= chapter_count(book) as u16 {
+                if c >= 1 && c <= vers.chapter_count(book) as u16 {
                     chapter = Some(c);
                     next = n.next;
                 }
@@ -1384,11 +1472,11 @@ fn book_after(toks: &[Tok], i: usize) -> Option<(usize, Option<u16>, usize)> {
         }
     }
     if let Some(c) = chapter {
-        if c > chapter_count(book) as u16 {
+        if c > vers.chapter_count(book) as u16 {
             return None;
         }
     }
-    if chapter.is_none() && is_single_chapter(book) {
+    if chapter.is_none() && vers.is_single_chapter(book) {
         chapter = Some(1);
     }
     Some((book, chapter, next))
@@ -1448,6 +1536,7 @@ impl Detector {
             time: None,
             from_mention: true,
         };
+        let vers = self.opts.versification;
         let have_ctx = ctx.is_some();
         let c = ctx.unwrap_or(&fallback);
 
@@ -1478,7 +1567,7 @@ impl Detector {
                                 return None;
                             }
                             let nv = vs as i32 + dir;
-                            if nv < 1 || nv > verse_count(c.book, ch) as i32 {
+                            if nv < 1 || nv > vers.verse_count(c.book, ch) as i32 {
                                 return None;
                             }
                             let nv = nv as u16;
@@ -1509,6 +1598,7 @@ impl Detector {
                                 confidence: 0.7,
                                 kind: Kind::Continuation,
                                 time: times[i],
+                                clamped: false,
                                 note: "relative verse".into(),
                             };
                             let nc = Context {
@@ -1537,7 +1627,7 @@ impl Detector {
                 return None;
             }
             let ch = n.value as u16;
-            if ch < 1 || ch > chapter_count(c.book) as u16 {
+            if ch < 1 || ch > vers.chapter_count(c.book) as u16 {
                 return None;
             }
             let mut next = n.next;
@@ -1547,6 +1637,7 @@ impl Detector {
                 verse: None,
             };
             let mut extra = vec![];
+            let mut clamped = false;
             // optional verse: "chapter 2, verse 5", "chapter 2 verse 5", "chapter 2:5"
             let mut j = next;
             let mut found = false;
@@ -1562,14 +1653,15 @@ impl Detector {
             if found {
                 if let Some(m) = read_number(toks, j) {
                     let vv = m.value as u16;
-                    if vv >= 1 && vv <= verse_count(c.book, ch) {
+                    if vv >= 1 && vv <= vers.verse_count(c.book, ch) {
                         verse = Some(vv);
-                        let run = read_verse_tail(toks, m.next, c.book, ch, vv);
+                        let run = read_verse_tail(toks, m.next, c.book, ch, vv, vers);
                         end_point = Point {
                             chapter: run.last_chapter,
                             verse: Some(run.last),
                         };
                         extra = run.extra;
+                        clamped = run.clamped;
                         next = run.next;
                     } else {
                         return None;
@@ -1586,6 +1678,13 @@ impl Detector {
             };
             let start = t.start;
             let end = toks[next - 1].end;
+            let mut conf: f32 = if c.from_mention { 0.7 } else { 0.8 };
+            let note = if clamped {
+                conf = (conf - 0.15).max(0.0);
+                "chapter continuation, clamped".into()
+            } else {
+                "chapter continuation".into()
+            };
             let r = Reference {
                 reference: format_reference(c.book, &parsed),
                 book: book_name(c.book).to_string(),
@@ -1596,10 +1695,11 @@ impl Detector {
                 start,
                 end,
                 text: text[start..end].to_string(),
-                confidence: if c.from_mention { 0.7 } else { 0.8 },
+                confidence: conf,
                 kind: Kind::Continuation,
                 time: times[i],
-                note: "chapter continuation".into(),
+                clamped,
+                note,
             };
             let nc = Context {
                 book: c.book,
@@ -1619,9 +1719,9 @@ impl Detector {
             // No chapter in view, but the book and chapter may be named after the verse.
             if c.chapter.is_none() || !self.in_window(c, t.start, times[i]) {
                 let v = n.value as u16;
-                if let Some((b2, Some(ch2), nx)) = book_after(toks, n.next) {
-                    if v >= 1 && v <= verse_count(b2, ch2) {
-                        let run = read_verse_tail(toks, nx, b2, ch2, v);
+                if let Some((b2, Some(ch2), nx)) = book_after(toks, n.next, vers) {
+                    if v >= 1 && v <= vers.verse_count(b2, ch2) {
+                        let run = read_verse_tail(toks, nx, b2, ch2, v, vers);
                         let next = run.next.max(nx);
                         let start_point = Point {
                             chapter: ch2,
@@ -1640,6 +1740,12 @@ impl Detector {
                         };
                         let start = t.start;
                         let end = toks[next - 1].end;
+                        let conf = if run.clamped { 0.75 } else { 0.9 };
+                        let note = if run.clamped {
+                            "book named after the verse, clamped".into()
+                        } else {
+                            "book named after the verse".into()
+                        };
                         let r = Reference {
                             reference: format_reference(b2, &parsed),
                             book: book_name(b2).to_string(),
@@ -1650,10 +1756,11 @@ impl Detector {
                             start,
                             end,
                             text: text[start..end].to_string(),
-                            confidence: 0.9,
+                            confidence: conf,
                             kind: Kind::Explicit,
                             time: times[i],
-                            note: "book named after the verse".into(),
+                            clamped: run.clamped,
+                            note,
                         };
                         let nc = Context {
                             book: b2,
@@ -1673,15 +1780,15 @@ impl Detector {
                 return None;
             }
             let v = n.value as u16;
-            if v < 1 || v > verse_count(c.book, ch) {
+            if v < 1 || v > vers.verse_count(c.book, ch) {
                 return None;
             }
             // "verse 3 of chapter 2"? ignore.
-            let book_follows = book_after(toks, n.next).is_some();
+            let book_follows = book_after(toks, n.next, vers).is_some();
             let mut ch = ch;
             let mut after = n.next;
             if !book_follows {
-                if let Some((ch2, nx)) = read_of_chapter(toks, n.next, c.book) {
+                if let Some((ch2, nx)) = read_of_chapter(toks, n.next, c.book, vers) {
                     ch = ch2;
                     after = nx;
                 }
@@ -1690,30 +1797,30 @@ impl Detector {
             // is named right after the verse.
             if !book_follows && (after == n.next || Some(ch) == c.chapter) {
                 if let Some((ch2, nx)) = chapter_after_verse(toks, after) {
-                    if ch2 >= 1 && ch2 <= chapter_count(c.book) as u16 {
+                    if ch2 >= 1 && ch2 <= vers.chapter_count(c.book) as u16 {
                         ch = ch2;
                         after = nx;
                     }
                 }
             }
-            if v > verse_count(c.book, ch) {
+            if v > vers.verse_count(c.book, ch) {
                 return None;
             }
-            let mut run = read_verse_tail(toks, after, c.book, ch, v);
+            let mut run = read_verse_tail(toks, after, c.book, ch, v, vers);
             let mut book = c.book;
             let mut rebooked = false;
-            if let Some((b2, ch2, nx)) = book_after(toks, run.next) {
+            if let Some((b2, ch2, nx)) = book_after(toks, run.next, vers) {
                 let ch_new = ch2.unwrap_or(if b2 == c.book {
                     ch
-                } else if is_single_chapter(b2) {
+                } else if vers.is_single_chapter(b2) {
                     1
                 } else {
                     0
                 });
-                if ch_new >= 1 && v <= verse_count(b2, ch_new) {
+                if ch_new >= 1 && v <= vers.verse_count(b2, ch_new) {
                     book = b2;
                     ch = ch_new;
-                    run = read_verse_tail(toks, nx, book, ch, v);
+                    run = read_verse_tail(toks, nx, book, ch, v, vers);
                     // keep the span through the named book
                     if run.next < nx {
                         run.next = nx;
@@ -1745,6 +1852,12 @@ impl Detector {
             if !n.digits {
                 conf -= 0.0;
             }
+            let note = if run.clamped {
+                conf = (conf - 0.15).max(0.0);
+                "verse continuation, clamped".into()
+            } else {
+                "verse continuation".into()
+            };
             let r = Reference {
                 reference: format_reference(book, &parsed),
                 book: book_name(book).to_string(),
@@ -1758,7 +1871,8 @@ impl Detector {
                 confidence: conf,
                 kind: Kind::Continuation,
                 time: times[i],
-                note: "verse continuation".into(),
+                clamped: run.clamped,
+                note,
             };
             let nc = Context {
                 book,
@@ -1827,7 +1941,7 @@ impl Detector {
                         };
                         ctx = Some(Context {
                             book,
-                            chapter: if is_single_chapter(book) {
+                            chapter: if self.opts.versification.is_single_chapter(book) {
                                 Some(1)
                             } else {
                                 keep_chapter

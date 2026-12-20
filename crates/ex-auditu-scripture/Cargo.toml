@@ -1,0 +1,10 @@
+[package]
+name = "ex-auditu-scripture"
+description = "Ex Auditu: finds Bible references in spoken or written text (explicit references and continuations)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

@@ -2,7 +2,7 @@
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use exauditu_scripture::{Detector, Kind, Options, TimedSegment};
+use exauditu_scripture::{BibleText, Detector, Kind, Options, Reference, TimedSegment};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -25,6 +25,14 @@ enum Cmd {
         /// The text to scan.
         text: Vec<String>,
     },
+    /// Print the references in transcript files as JSON, one line for each file.
+    Transcript {
+        /// Transcript JSON files.
+        files: Vec<PathBuf>,
+        /// Do not listen for passages being read aloud.
+        #[arg(long)]
+        no_bible: bool,
+    },
     /// Run the detector over ChurchKit transcripts in one or more church folders.
     Run {
         /// Church folders (each with data/transcripts/*.json), or folders of transcript JSON files.
@@ -32,7 +40,10 @@ enum Cmd {
         /// Folder for the output files.
         #[arg(short, long, default_value = "eval-out")]
         out: PathBuf,
-        /// Seconds a continuation may follow the reference it continues.
+        /// Do not listen for passages being read aloud.
+        #[arg(long)]
+        no_bible: bool,
+        /// Seconds a side passage stays in play after it was last used.
         #[arg(long, default_value_t = 600.0)]
         window_secs: f64,
         /// Number of detections to sample for hand-labeling precision.
@@ -68,9 +79,13 @@ struct Det {
     kind: String,
     confidence: f32,
     note: String,
+    /// The other passages suggested, the likeliest first.
+    #[serde(default)]
+    alternatives: Vec<String>,
     text: String,
     context: String,
-    /// Fill in: "ok", "wrong", or "partial" (right place, wrong span or range).
+    /// Fill in: "ok", "second" (wrong, but the first alternative is right), "wrong",
+    /// or "partial" (right place, wrong span or range).
     #[serde(default)]
     label: String,
     #[serde(default)]
@@ -102,6 +117,29 @@ struct Window {
     gold: Vec<Gold>,
     #[serde(default)]
     labeled: bool,
+}
+
+fn timed(t: &Transcript) -> Vec<TimedSegment> {
+    t.segments
+        .iter()
+        .map(|s| TimedSegment {
+            start: s.0,
+            text: s.2.clone(),
+        })
+        .collect()
+}
+
+fn others(r: &Reference) -> Vec<String> {
+    r.alternatives.iter().map(|a| a.reference.clone()).collect()
+}
+
+fn detector(opts: Options, no_bible: bool) -> Detector {
+    let d = Detector::new(opts);
+    if no_bible {
+        d
+    } else {
+        d.with_bible(BibleText::bsb())
+    }
 }
 
 struct Rng(u64);
@@ -153,18 +191,27 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Cmd::Detect { text } => {
-            let d = Detector::default();
+            let d = detector(Options::default(), false);
             let refs = d.detect(&text.join(" "));
             println!("{}", serde_json::to_string_pretty(&refs)?);
+        }
+        Cmd::Transcript { files, no_bible } => {
+            let d = detector(Options::default(), no_bible);
+            for f in files {
+                let t: Transcript = serde_json::from_str(&std::fs::read_to_string(&f)?)?;
+                let (_, refs) = d.detect_segments(&timed(&t));
+                println!("{}", serde_json::json!({"file": f, "references": refs}));
+            }
         }
         Cmd::Run {
             inputs,
             out,
+            no_bible,
             window_secs,
             sample,
             windows,
             seed,
-        } => run(inputs, out, window_secs, sample, windows, seed)?,
+        } => run(inputs, out, no_bible, window_secs, sample, windows, seed)?,
         Cmd::Score { dir } => score(&dir)?,
     }
     Ok(())
@@ -173,6 +220,7 @@ fn main() -> Result<()> {
 fn run(
     inputs: Vec<PathBuf>,
     out: PathBuf,
+    no_bible: bool,
     window_secs: f64,
     sample_n: usize,
     windows_n: usize,
@@ -182,14 +230,15 @@ fn run(
         bail!("give at least one church folder");
     }
     std::fs::create_dir_all(&out)?;
-    let det = Detector::new(Options {
+    let opts = Options {
         continuation_window_secs: window_secs,
         ..Options::default()
-    });
+    };
+    let det = detector(opts, no_bible);
     let mut all: Vec<Det> = Vec::new();
     let mut summary = String::new();
     summary.push_str("# Detector run\n\n");
-    summary.push_str(&format!("Continuation window: {} s.\n\n", window_secs));
+    summary.push_str(&format!("Side passages fade after {} s.\n\n", window_secs));
     summary.push_str("| Church | Transcripts | Hours | Explicit | Continuations |\n| --- | --- | --- | --- | --- |\n");
     let mut top: BTreeMap<String, usize> = BTreeMap::new();
     let mut all_windows: Vec<Window> = Vec::new();
@@ -207,14 +256,7 @@ fn run(
         for f in &files {
             let t: Transcript = serde_json::from_str(&std::fs::read_to_string(f)?)?;
             let sermon = f.file_stem().unwrap().to_string_lossy().to_string();
-            let segs: Vec<TimedSegment> = t
-                .segments
-                .iter()
-                .map(|s| TimedSegment {
-                    start: s.0,
-                    text: s.2.clone(),
-                })
-                .collect();
+            let segs = timed(&t);
             if let Some(last) = t.segments.last() {
                 hours += last.1 / 3600.0;
             }
@@ -272,6 +314,7 @@ fn run(
                     kind: kind.into(),
                     confidence: r.confidence,
                     note: r.note.clone(),
+                    alternatives: others(r),
                     text: r.text.clone(),
                     context,
                     label: String::new(),
@@ -410,6 +453,7 @@ fn run(
                 },
                 confidence: r.confidence,
                 note: r.note.clone(),
+                alternatives: others(r),
                 text: r.text.clone(),
                 context: String::new(),
                 label: String::new(),
@@ -428,13 +472,19 @@ fn run(
     )?;
 
     // Readable versions for labeling.
-    let mut md = String::from("# Precision sample\n\nLabel each: ok / wrong / partial.\n\n");
+    let mut md =
+        String::from("# Precision sample\n\nLabel each: ok / second / wrong / partial.\n\n");
     for (n, d) in psample.iter().enumerate() {
         md.push_str(&format!(
-            "{}. [{}] **{}** ({}, {:.2}) {}\n   {} {}\n\n",
+            "{}. [{}] **{}**{} ({}, {:.2}) {}\n   {} {}\n\n",
             n + 1,
             d.kind,
             d.reference,
+            if d.alternatives.is_empty() {
+                String::new()
+            } else {
+                format!(", or {}", d.alternatives.join(", or "))
+            },
             d.church,
             d.confidence,
             d.note,
@@ -595,7 +645,7 @@ const NUMBER_WORDS: &[&str] = &[
 fn score(dir: &Path) -> Result<()> {
     let ps: Vec<Det> =
         serde_json::from_str(&std::fs::read_to_string(dir.join("precision-sample.json"))?)?;
-    let mut out = String::from("# Scores\n\n## Precision\n\n| Kind | Labeled | OK | Partial | Wrong | Precision (ok) | OK or partial |\n| --- | --- | --- | --- | --- | --- | --- |\n");
+    let mut out = String::from("# Scores\n\n## Precision\n\n| Kind | Labeled | OK | Partial | Second | Wrong | Precision (ok) | OK or partial | OK, partial or second |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
     for kind in ["explicit", "continuation", "all"] {
         let l: Vec<&Det> = ps
             .iter()
@@ -604,17 +654,20 @@ fn score(dir: &Path) -> Result<()> {
         let ok = l.iter().filter(|d| d.label == "ok").count();
         let part = l.iter().filter(|d| d.label == "partial").count();
         let wrong = l.iter().filter(|d| d.label == "wrong").count();
-        let n = ok + part + wrong;
+        let second = l.iter().filter(|d| d.label == "second").count();
+        let n = ok + part + second + wrong;
         if n > 0 {
             out.push_str(&format!(
-                "| {} | {} | {} | {} | {} | {:.1}% | {:.1}% |\n",
+                "| {} | {} | {} | {} | {} | {} | {:.1}% | {:.1}% | {:.1}% |\n",
                 kind,
                 n,
                 ok,
                 part,
+                second,
                 wrong,
                 100.0 * ok as f64 / n as f64,
-                100.0 * (ok + part) as f64 / n as f64
+                100.0 * (ok + part) as f64 / n as f64,
+                100.0 * (ok + part + second) as f64 / n as f64
             ));
         }
     }

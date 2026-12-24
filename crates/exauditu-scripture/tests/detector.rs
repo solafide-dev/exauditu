@@ -180,7 +180,7 @@ fn spans_point_at_the_matched_text() {
 }
 
 #[test]
-fn continuation_window_by_time() {
+fn main_passage_outlasts_the_window() {
     let det = Detector::new(Options {
         continuation_window_secs: 60.0,
         ..Options::default()
@@ -210,8 +210,9 @@ fn continuation_window_by_time() {
             text: "Verse 28 tells us.".into(),
         },
     ];
+    // Romans 8 is the main passage, and that lasts the whole sermon.
     let (_, r) = det.detect_segments(&far);
-    assert!(r.iter().all(|r| r.kind != Kind::Continuation));
+    assert!(r.iter().any(|r| r.reference == "Romans 8:28"));
 }
 
 #[test]

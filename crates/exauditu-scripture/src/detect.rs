@@ -1,9 +1,13 @@
 //! Finding Bible references in text.
 
 use crate::books::*;
+use crate::session::Session;
+use crate::text::BibleText;
 use crate::versification::Versification;
 use serde::Serialize;
-use std::sync::OnceLock;
+use std::cell::Cell;
+use std::ops::Index;
+use std::sync::{Arc, OnceLock};
 
 /// Whether a match names its book, or continues from the passage last named.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -56,6 +60,23 @@ pub struct Reference {
     pub clamped: bool,
     /// Short note on how the match was read, for evaluation.
     pub note: String,
+    /// Other passages a continuation may mean, the likeliest first. When the
+    /// reference is in the sermon's main passage, the first of these is the passage
+    /// last used beside it, and the other way round. Empty when there is no doubt.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<Alternative>,
+}
+
+/// Another passage a continuation may mean.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Alternative {
+    /// Canonical form, as in [`Reference::reference`].
+    pub reference: String,
+    pub book: String,
+    pub book_number: usize,
+    pub start_point: Point,
+    pub end_point: Point,
+    pub extra: Vec<Point>,
 }
 
 /// A stretch of text with its start time in seconds (a transcript segment).
@@ -68,13 +89,12 @@ pub struct TimedSegment {
 /// Settings for the detector.
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// How long, in seconds, a continuation may follow the reference it
-    /// continues. Used when the input has times.
+    /// How long, in seconds, a side passage (any but the sermon's main one) stays in
+    /// play after it was last used. Used when the input has times.
     pub continuation_window_secs: f64,
-    /// How far, in characters, a continuation may follow the reference it
-    /// continues. Used when the input has no times.
+    /// The same in characters. Used when the input has no times.
     pub continuation_window_chars: usize,
-    /// Report "the next verse" and "the previous verse" as continuations.
+    /// Report "the next verse", "the previous chapter" and the like as continuations.
     pub relative_verses: bool,
     /// Treat "John 316" (a chapter and verse run together by the transcriber)
     /// as "John 3:16" when the whole number is not a chapter.
@@ -99,6 +119,7 @@ impl Default for Options {
 /// The detector. Build once and reuse; the book table is shared.
 pub struct Detector {
     opts: Options,
+    bible: Option<Arc<BibleText>>,
 }
 
 fn table() -> &'static BookTable {
@@ -114,77 +135,107 @@ impl Default for Detector {
 
 impl Detector {
     pub fn new(opts: Options) -> Self {
-        Detector { opts }
+        Detector { opts, bible: None }
+    }
+
+    /// Also listen for the passages already named being read aloud, by comparing the
+    /// words with a Bible text. It helps tell which passage the sermon is in.
+    pub fn with_bible(mut self, bible: Arc<BibleText>) -> Self {
+        self.bible = Some(bible);
+        self
+    }
+
+    /// Start following a sermon as it is spoken.
+    pub fn session(&self) -> Session {
+        Session::new(self.opts.clone(), self.bible.clone())
     }
 
     /// Find references in plain text.
     pub fn detect(&self, text: &str) -> Vec<Reference> {
-        let toks = tokenize(text);
-        let times = vec![None; toks.len()];
-        self.run(text, &toks, &times)
+        let mut s = self.session();
+        let mut refs = s.push_text(text);
+        refs.extend(s.flush());
+        refs
     }
 
     /// Find references across timed segments (for example a ChurchKit
     /// transcript). Spans are offsets into the segments joined with a newline.
-    /// Returns the joined text and the matches.
+    /// Returns the joined text and the matches: the same ones a [`Session`] gives
+    /// when the segments are pushed one at a time.
     pub fn detect_segments(&self, segments: &[TimedSegment]) -> (String, Vec<Reference>) {
-        let mut text = String::new();
-        let mut spans = Vec::new();
-        for (i, s) in segments.iter().enumerate() {
-            if i > 0 {
-                text.push('\n');
-            }
-            let a = text.len();
-            text.push_str(&s.text);
-            spans.push((a, text.len(), s.start));
+        let mut s = self.session();
+        let mut refs = Vec::new();
+        for segment in segments {
+            refs.extend(s.push(segment));
         }
-        let mut toks = tokenize(&text);
-        let mut times = Vec::with_capacity(toks.len());
-        let mut si = 0;
-        for t in &mut toks {
-            while si + 1 < spans.len() && t.start >= spans[si].1 {
-                si += 1;
-            }
-            t.seg_end = spans.get(si).map(|s| s.1).unwrap_or(text.len());
-            times.push(spans.get(si).map(|s| s.2));
-        }
-        let refs = self.run(&text, &toks, &times);
-        (text, refs)
+        refs.extend(s.flush());
+        (s.text().to_string(), refs)
     }
 }
 
-#[derive(Debug, Clone)]
-struct Context {
-    book: usize,
-    chapter: Option<u16>,
-    verse: Option<u16>,
-    #[allow(dead_code)]
-    tok: usize,
-    pos: usize,
-    time: Option<f64>,
-    from_mention: bool,
+/// The tokens heard so far. It remembers whether a rule looked past the last one,
+/// which means its answer could change with the next words.
+pub(crate) struct Toks<'a> {
+    toks: &'a [Tok],
+    past_end: Cell<bool>,
+}
+
+impl<'a> Toks<'a> {
+    pub(crate) fn new(toks: &'a [Tok]) -> Self {
+        Toks {
+            toks,
+            past_end: Cell::new(false),
+        }
+    }
+    pub(crate) fn all(&self) -> &'a [Tok] {
+        self.toks
+    }
+    pub(crate) fn get(&self, i: usize) -> Option<&'a Tok> {
+        if i >= self.toks.len() {
+            self.past_end.set(true);
+        }
+        self.toks.get(i)
+    }
+    /// Look for a token that must touch the one before, as "16" does in "3.16". The
+    /// next piece of speech never does, so this is not looking past the end.
+    fn glued(&self, i: usize) -> Option<&'a Tok> {
+        self.toks
+            .get(i)
+            .filter(|t| i > 0 && t.start == self.toks[i - 1].end)
+    }
+    pub(crate) fn reset(&self) {
+        self.past_end.set(false);
+    }
+    pub(crate) fn ran_out(&self) -> bool {
+        self.past_end.get()
+    }
+}
+
+impl Index<usize> for Toks<'_> {
+    type Output = Tok;
+    fn index(&self, i: usize) -> &Tok {
+        &self.toks[i]
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum TK {
+pub(crate) enum TK {
     Word,
     Num,
     Punct(char),
 }
 
 #[derive(Debug, Clone)]
-struct Tok {
-    kind: TK,
-    text: String,
-    start: usize,
-    end: usize,
-    /// End of the segment this token is in (for boundaries).
-    seg_end: usize,
+pub(crate) struct Tok {
+    pub(crate) kind: TK,
+    pub(crate) text: String,
+    pub(crate) start: usize,
+    pub(crate) end: usize,
     /// Starts with an uppercase letter.
-    caps: bool,
+    pub(crate) caps: bool,
 }
 
-fn tokenize(text: &str) -> Vec<Tok> {
+pub(crate) fn tokenize(text: &str) -> Vec<Tok> {
     let mut out = Vec::new();
     let mut chars = text.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
@@ -216,7 +267,6 @@ fn tokenize(text: &str) -> Vec<Tok> {
                 text: lower,
                 start: i,
                 end,
-                seg_end: text.len(),
                 caps,
             });
         } else if c.is_ascii_digit() {
@@ -234,7 +284,6 @@ fn tokenize(text: &str) -> Vec<Tok> {
                 text: text[i..end].to_string(),
                 start: i,
                 end,
-                seg_end: text.len(),
                 caps: false,
             });
         } else if c.is_whitespace() {
@@ -245,7 +294,6 @@ fn tokenize(text: &str) -> Vec<Tok> {
                 text: c.to_string(),
                 start: i,
                 end: i + c.len_utf8(),
-                seg_end: text.len(),
                 caps: false,
             });
         }
@@ -254,13 +302,13 @@ fn tokenize(text: &str) -> Vec<Tok> {
 }
 
 impl Tok {
-    fn is_word(&self, w: &str) -> bool {
+    pub(crate) fn is_word(&self, w: &str) -> bool {
         self.kind == TK::Word && self.text == w
     }
-    fn is_punct(&self, c: char) -> bool {
+    pub(crate) fn is_punct(&self, c: char) -> bool {
         self.kind == TK::Punct(c)
     }
-    fn is_dash(&self) -> bool {
+    pub(crate) fn is_dash(&self) -> bool {
         matches!(
             self.kind,
             TK::Punct('-') | TK::Punct('\u{2013}') | TK::Punct('\u{2014}')
@@ -361,18 +409,18 @@ fn ord_tens(w: &str) -> Option<u32> {
 
 /// A number read from the tokens.
 #[derive(Debug, Clone, Copy)]
-struct Num {
-    value: u32,
+pub(crate) struct Num {
+    pub(crate) value: u32,
     /// Index one past the last token.
-    next: usize,
+    pub(crate) next: usize,
     /// Written in digits.
-    digits: bool,
+    pub(crate) digits: bool,
     /// An ordinal ("third", "3rd").
-    ordinal: bool,
+    pub(crate) ordinal: bool,
 }
 
 /// Read a cardinal or ordinal number at i, in digits or words.
-fn read_number(toks: &[Tok], i: usize) -> Option<Num> {
+pub(crate) fn read_number(toks: &Toks, i: usize) -> Option<Num> {
     let t = toks.get(i)?;
     if t.kind == TK::Num {
         let v: u32 = t.text.parse().ok()?;
@@ -501,19 +549,19 @@ fn read_number(toks: &[Tok], i: usize) -> Option<Num> {
 }
 
 #[derive(Debug, Clone)]
-struct BookMatch {
+pub(crate) struct BookMatch {
     /// The book, when the name picks one.
-    book: Option<usize>,
+    pub(crate) book: Option<usize>,
     /// Candidate books for a shared name ("Corinthians").
-    group: Option<&'static [usize]>,
+    pub(crate) group: Option<&'static [usize]>,
     /// Token one past the name.
-    end: usize,
-    kind: NameKind,
-    abbrev_only: bool,
-    common_word: bool,
+    pub(crate) end: usize,
+    pub(crate) kind: NameKind,
+    pub(crate) abbrev_only: bool,
+    pub(crate) common_word: bool,
 }
 
-fn ordinal_prefix(toks: &[Tok], i: usize) -> Option<(u8, usize)> {
+fn ordinal_prefix(toks: &Toks, i: usize) -> Option<(u8, usize)> {
     // Returns (prefix, tokens consumed) if token i is an ordinal prefix.
     let t = toks.get(i)?;
     if t.kind == TK::Num {
@@ -568,7 +616,7 @@ const NUMBERED_BASES: &[&str] = &[
 ];
 
 /// Try to match a book name starting at token i.
-fn match_book(toks: &[Tok], i: usize) -> Option<BookMatch> {
+pub(crate) fn match_book(toks: &Toks, i: usize) -> Option<BookMatch> {
     let t = toks.get(i)?;
     if t.kind != TK::Word && t.kind != TK::Num {
         return None;
@@ -604,10 +652,15 @@ fn match_book(toks: &[Tok], i: usize) -> Option<BookMatch> {
     }
     // Longest match first.
     for len in (1..=tbl.max_words).rev() {
-        if i + len > toks.len() {
+        if i + len > toks.all().len() {
+            // The start of a longer name ("Song of ...") waits for the rest.
+            let so_far: Vec<&str> = toks.all()[i..].iter().map(|x| x.text.as_str()).collect();
+            if len == tbl.max_words && tbl.starts_name(&so_far) {
+                toks.get(i + len);
+            }
             continue;
         }
-        let slice = &toks[i..i + len];
+        let slice = &toks.all()[i..i + len];
         if !slice.iter().all(|x| x.kind == TK::Word) {
             continue;
         }
@@ -635,7 +688,7 @@ fn match_book(toks: &[Tok], i: usize) -> Option<BookMatch> {
 }
 
 /// Does a numbered book name start at i ("1 Corinthians")?
-fn starts_book_again(toks: &[Tok], i: usize) -> bool {
+fn starts_book_again(toks: &Toks, i: usize) -> bool {
     match ordinal_prefix(toks, i) {
         Some((_, used)) => toks
             .get(i + used)
@@ -645,16 +698,16 @@ fn starts_book_again(toks: &[Tok], i: usize) -> bool {
     }
 }
 
-fn is_chapter_word(t: &Tok) -> bool {
+pub(crate) fn is_chapter_word(t: &Tok) -> bool {
     t.kind == TK::Word && matches!(t.text.as_str(), "chapter" | "chapters" | "ch" | "chap")
 }
 
-fn is_verse_word(t: &Tok) -> bool {
+pub(crate) fn is_verse_word(t: &Tok) -> bool {
     t.kind == TK::Word && matches!(t.text.as_str(), "verse" | "verses" | "v" | "vs" | "vv")
 }
 
 /// Words that may sit between a book and its numbers: "Romans, the eighth chapter".
-fn skip_fillers(toks: &[Tok], mut i: usize) -> usize {
+fn skip_fillers(toks: &Toks, mut i: usize) -> usize {
     loop {
         let Some(t) = toks.get(i) else { return i };
         if t.is_punct(',') {
@@ -681,7 +734,7 @@ enum Conn {
 }
 
 /// A connector between numbers: "-", "through", "to", "and", ",".
-fn read_connector(toks: &[Tok], i: usize) -> Option<(Conn, usize)> {
+fn read_connector(toks: &Toks, i: usize) -> Option<(Conn, usize)> {
     let t = toks.get(i)?;
     if t.is_dash() {
         return Some((Conn::Range, i + 1));
@@ -724,7 +777,7 @@ fn read_connector(toks: &[Tok], i: usize) -> Option<(Conn, usize)> {
 }
 
 /// "the end of the chapter" / "end of the chapter" at i. Returns next index.
-fn read_end_of_chapter(toks: &[Tok], i: usize) -> Option<usize> {
+fn read_end_of_chapter(toks: &Toks, i: usize) -> Option<usize> {
     let mut k = i;
     if toks.get(k).map(|t| t.is_word("the")).unwrap_or(false) {
         k += 1;
@@ -746,16 +799,7 @@ fn read_end_of_chapter(toks: &[Tok], i: usize) -> Option<usize> {
     None
 }
 
-#[derive(Debug, Clone)]
-struct Parsed {
-    start: Point,
-    end: Point,
-    extra: Vec<Point>,
-    confidence: f32,
-    note: String,
-}
-
-fn display_book(book: usize) -> &'static str {
+pub(crate) fn display_book(book: usize) -> &'static str {
     let n = book_name(book);
     if n == "Psalms" {
         "Psalm"
@@ -764,7 +808,7 @@ fn display_book(book: usize) -> &'static str {
     }
 }
 
-fn format_reference(book: usize, p: &Parsed) -> String {
+pub(crate) fn format_reference(book: usize, s: Point, e: Point, extra: &[Point]) -> String {
     let b = display_book(book);
     let single = is_single_chapter(book);
     let fmt_point = |pt: Point, with_chapter: bool| -> String {
@@ -779,8 +823,6 @@ fn format_reference(book: usize, p: &Parsed) -> String {
             }
         }
     };
-    let s = p.start;
-    let e = p.end;
     let mut out = String::from(b);
     out.push(' ');
     if s.verse.is_none() && e.verse.is_none() {
@@ -805,7 +847,7 @@ fn format_reference(book: usize, p: &Parsed) -> String {
             }
         }
     }
-    for x in &p.extra {
+    for x in extra {
         out.push_str(", ");
         if x.chapter != s.chapter && !single {
             out.push_str(&format!("{}:{}", x.chapter, x.verse.unwrap_or(0)));
@@ -818,17 +860,17 @@ fn format_reference(book: usize, p: &Parsed) -> String {
 
 /// Read a verse list/range starting at a verse number already read: after
 /// "verse 8" read "through 13", "and 9", ", 10".
-struct VerseRun {
-    last: u16,
-    last_chapter: u16,
-    extra: Vec<Point>,
-    next: usize,
-    ranged: bool,
-    clamped: bool,
+pub(crate) struct VerseRun {
+    pub(crate) last: u16,
+    pub(crate) last_chapter: u16,
+    pub(crate) extra: Vec<Point>,
+    pub(crate) next: usize,
+    pub(crate) ranged: bool,
+    pub(crate) clamped: bool,
 }
 
-fn read_verse_tail(
-    toks: &[Tok],
+pub(crate) fn read_verse_tail(
+    toks: &Toks,
     mut i: usize,
     book: usize,
     chapter: u16,
@@ -869,7 +911,7 @@ fn read_verse_tail(
             if let Some(c) = toks.get(nk) {
                 if (c.is_punct(':') || c.is_punct('.'))
                     && c.start == toks[nk - 1].end
-                    && toks.get(nk + 1).map(|t| t.start == c.end).unwrap_or(false)
+                    && toks.glued(nk + 1).is_some()
                 {
                     if let Some(m) = read_number(toks, nk + 1) {
                         if m.digits
@@ -946,335 +988,305 @@ fn read_verse_tail(
     run
 }
 
-impl Detector {
-    /// Parse an explicit reference whose book name starts at token bi.
-    fn parse_explicit(
-        &self,
-        text: &str,
-        toks: &[Tok],
-        times: &[Option<f64>],
-        bi: usize,
-        b: &BookMatch,
-    ) -> Option<(Reference, usize, Option<Context>)> {
-        let mut conf = 1.0f32;
-        let mut notes: Vec<&str> = Vec::new();
-        if b.kind == NameKind::Abbrev {
-            conf -= 0.15;
-            notes.push("abbreviation");
-        } else if b.kind == NameKind::Variant {
-            conf -= 0.05;
-            notes.push("variant spelling");
-        }
+/// Parse an explicit reference whose book name starts at token bi.
+pub(crate) fn parse_explicit(
+    opts: &Options,
+    text: &str,
+    toks: &Toks,
+    time: Option<f64>,
+    bi: usize,
+    b: &BookMatch,
+) -> Option<(Reference, usize)> {
+    let mut conf = 1.0f32;
+    let mut notes: Vec<&str> = Vec::new();
+    if b.kind == NameKind::Abbrev {
+        conf -= 0.15;
+        notes.push("abbreviation");
+    } else if b.kind == NameKind::Variant {
+        conf -= 0.05;
+        notes.push("variant spelling");
+    }
 
-        // An abbreviation may be followed by a period ("Matt. 5:9").
-        let mut b_end = b.end;
-        if b.abbrev_only
-            && toks.get(b_end).map(|t| t.is_punct('.')).unwrap_or(false)
-            && toks[b_end].start == toks[b_end - 1].end
-        {
-            b_end += 1;
-        }
-        let mut i = skip_fillers(toks, b_end);
-        let mut saw_chapter_word = false;
-        let mut saw_verse_word = false;
-        if toks.get(i).map(is_chapter_word).unwrap_or(false) {
-            saw_chapter_word = true;
-            i += 1;
-        } else if toks.get(i).map(is_verse_word).unwrap_or(false) {
-            saw_verse_word = true;
-            i += 1;
-        }
-        let first = read_number(toks, i)?;
+    // An abbreviation may be followed by a period ("Matt. 5:9").
+    let mut b_end = b.end;
+    if b.abbrev_only
+        && toks.get(b_end).map(|t| t.is_punct('.')).unwrap_or(false)
+        && toks[b_end].start == toks[b_end - 1].end
+    {
+        b_end += 1;
+    }
+    let mut i = skip_fillers(toks, b_end);
+    let mut saw_chapter_word = false;
+    let mut saw_verse_word = false;
+    if toks.get(i).map(is_chapter_word).unwrap_or(false) {
+        saw_chapter_word = true;
+        i += 1;
+    } else if toks.get(i).map(is_verse_word).unwrap_or(false) {
+        saw_verse_word = true;
+        i += 1;
+    }
+    let first = read_number(toks, i)?;
 
-        // A shared name ("Corinthians 5") does not say which book.
-        let book = b.book?;
+    // A shared name ("Corinthians 5") does not say which book.
+    let book = b.book?;
 
-        // Abbreviations and common words need a digit or a chapter/verse word to be trusted.
-        if (b.abbrev_only || b.common_word) && !first.digits && !saw_chapter_word && !saw_verse_word
-        {
-            return None;
-        }
-        // An abbreviation may be followed by a period ("Matt. 5:9").
-        let mut after = b.end;
-        if toks.get(after).map(|t| t.is_punct('.')).unwrap_or(false)
-            && toks[after].start == toks[b.end - 1].end
-        {
-            after += 1;
-        }
-        if b.abbrev_only
-            && toks
-                .get(after)
-                .map(|t| t.start > toks[after - 1].end + 1)
-                .unwrap_or(false)
-        {
-            return None;
-        }
+    // Abbreviations and common words need a digit or a chapter/verse word to be trusted.
+    if (b.abbrev_only || b.common_word) && !first.digits && !saw_chapter_word && !saw_verse_word {
+        return None;
+    }
+    // An abbreviation may be followed by a period ("Matt. 5:9").
+    let mut after = b.end;
+    if toks.get(after).map(|t| t.is_punct('.')).unwrap_or(false)
+        && toks[after].start == toks[b.end - 1].end
+    {
+        after += 1;
+    }
+    if b.abbrev_only
+        && toks
+            .get(after)
+            .map(|t| t.start > toks[after - 1].end + 1)
+            .unwrap_or(false)
+    {
+        return None;
+    }
 
-        let vers = self.opts.versification;
-        let single = vers.is_single_chapter(book);
-        let chapters = vers.chapter_count(book) as u16;
-        if chapters == 0 {
-            return None;
-        }
+    let vers = opts.versification;
+    let single = vers.is_single_chapter(book);
+    let chapters = vers.chapter_count(book) as u16;
+    if chapters == 0 {
+        return None;
+    }
 
-        let mut chapter: u16;
-        let mut verse: Option<u16> = None;
-        let mut next: usize;
+    let mut chapter: u16;
+    let mut verse: Option<u16> = None;
+    let mut next: usize;
 
-        if saw_verse_word {
-            // "Jude verse 3". For multi-chapter books "John verse 3" is not a reference.
-            if single {
-                chapter = 1;
-                verse = Some(first.value as u16);
-                next = first.next;
-            } else {
-                return None;
-            }
+    if saw_verse_word {
+        // "Jude verse 3". For multi-chapter books "John verse 3" is not a reference.
+        if single {
+            chapter = 1;
+            verse = Some(first.value as u16);
+            next = first.next;
         } else {
-            let v = first.value;
-            if single && !saw_chapter_word {
-                // "Jude 3" = Jude 1:3; "Jude 1:3" too.
-                let sep = toks.get(first.next).filter(|t| {
-                    (t.is_punct(':') || t.is_punct('.')) && t.start == toks[first.next - 1].end
-                });
-                if v == 1 && sep.is_some() {
-                    if let Some(m) = read_number(toks, first.next + 1) {
-                        chapter = 1;
-                        verse = Some(m.value as u16);
-                        next = m.next;
-                    } else {
-                        chapter = 1;
-                        verse = Some(1);
-                        next = first.next;
-                    }
+            return None;
+        }
+    } else {
+        let v = first.value;
+        if single && !saw_chapter_word {
+            // "Jude 3" = Jude 1:3; "Jude 1:3" too.
+            let sep = toks.get(first.next).filter(|t| {
+                (t.is_punct(':') || t.is_punct('.')) && t.start == toks[first.next - 1].end
+            });
+            if v == 1 && sep.is_some() {
+                if let Some(m) = read_number(toks, first.next + 1) {
+                    chapter = 1;
+                    verse = Some(m.value as u16);
+                    next = m.next;
                 } else {
                     chapter = 1;
-                    verse = Some(v as u16);
+                    verse = Some(1);
                     next = first.next;
                 }
             } else {
-                chapter = v as u16;
+                chapter = 1;
+                verse = Some(v as u16);
                 next = first.next;
-                // joined numbers: "John 316"
-                if chapter > chapters
-                    && self.opts.split_joined_numbers
-                    && first.digits
-                    && toks[first.next - 1].text.len() >= 3
-                {
-                    let s = toks[first.next - 1].text.clone();
-                    let mut split = None;
-                    for cut in 1..s.len() {
-                        let c: u16 = s[..cut].parse().unwrap_or(0);
-                        let vv: u16 = s[cut..].parse().unwrap_or(0);
-                        if c >= 1
-                            && c <= chapters
-                            && vv >= 1
-                            && vv <= vers.verse_count(book, c)
-                            && !s[cut..].starts_with('0')
-                        {
-                            split = Some((c, vv));
-                            break;
-                        }
+            }
+        } else {
+            chapter = v as u16;
+            next = first.next;
+            // joined numbers: "John 316"
+            if chapter > chapters
+                && opts.split_joined_numbers
+                && first.digits
+                && toks[first.next - 1].text.len() >= 3
+            {
+                let s = toks[first.next - 1].text.clone();
+                let mut split = None;
+                for cut in 1..s.len() {
+                    let c: u16 = s[..cut].parse().unwrap_or(0);
+                    let vv: u16 = s[cut..].parse().unwrap_or(0);
+                    if c >= 1
+                        && c <= chapters
+                        && vv >= 1
+                        && vv <= vers.verse_count(book, c)
+                        && !s[cut..].starts_with('0')
+                    {
+                        split = Some((c, vv));
+                        break;
                     }
-                    if let Some((c, vv)) = split {
-                        chapter = c;
-                        verse = Some(vv);
-                        conf -= 0.2;
-                        notes.push("joined chapter and verse");
-                    }
+                }
+                if let Some((c, vv)) = split {
+                    chapter = c;
+                    verse = Some(vv);
+                    conf -= 0.2;
+                    notes.push("joined chapter and verse");
                 }
             }
         }
+    }
 
-        if chapter < 1 || chapter > chapters {
+    if chapter < 1 || chapter > chapters {
+        return None;
+    }
+    if let Some(vv) = verse {
+        if vv < 1 || vv > vers.verse_count(book, chapter) {
             return None;
         }
-        if let Some(vv) = verse {
-            if vv < 1 || vv > vers.verse_count(book, chapter) {
-                return None;
-            }
-        }
+    }
 
-        // Separator or verse word after the chapter.
-        let mut end_chapter = chapter;
-        let mut end_verse: Option<u16>;
-        let mut extra: Vec<Point> = Vec::new();
-        let mut chapter_range_end: Option<u16> = None;
-        let mut clamped = false;
+    // Separator or verse word after the chapter.
+    let mut end_chapter = chapter;
+    let mut end_verse: Option<u16>;
+    let mut extra: Vec<Point> = Vec::new();
+    let mut chapter_range_end: Option<u16> = None;
+    let mut clamped = false;
 
-        if verse.is_none() {
-            let mut j = next;
-            let mut sep_kind = 0; // 1 colon/dot, 2 verse word, 3 comma, 4 space
-            if let Some(t) = toks.get(j) {
-                if t.is_punct(':') {
+    if verse.is_none() {
+        let mut j = next;
+        let mut sep_kind = 0; // 1 colon/dot, 2 verse word, 3 comma, 4 space
+        if let Some(t) = toks.get(j) {
+            if t.is_punct(':') {
+                sep_kind = 1;
+                j += 1;
+            } else if t.is_punct('.') {
+                // "3.16": only if glued on both sides and followed by digits
+                if t.start == toks[j - 1].end
+                    && toks.glued(j + 1).is_some_and(|n| n.kind == TK::Num)
+                {
                     sep_kind = 1;
                     j += 1;
-                } else if t.is_punct('.') {
-                    // "3.16": only if glued on both sides and followed by digits
-                    if t.start == toks[j - 1].end
-                        && toks
-                            .get(j + 1)
-                            .map(|n| n.kind == TK::Num && n.start == t.end)
-                            .unwrap_or(false)
-                    {
-                        sep_kind = 1;
-                        j += 1;
-                    }
-                } else if is_verse_word(t) {
-                    sep_kind = 2;
-                    j += 1;
-                } else if t.is_punct(',') {
-                    if toks.get(j + 1).map(is_verse_word).unwrap_or(false) {
-                        sep_kind = 2;
-                        j += 2;
-                    } else if read_number(toks, j + 1).map(|n| n.digits).unwrap_or(false)
-                        && !starts_book_again(toks, j + 1)
-                    {
-                        sep_kind = 3;
-                        j += 1;
-                    }
-                } else if t.is_word("and") && toks.get(j + 1).map(is_verse_word).unwrap_or(false) {
+                }
+            } else if is_verse_word(t) {
+                sep_kind = 2;
+                j += 1;
+            } else if t.is_punct(',') {
+                if toks.get(j + 1).map(is_verse_word).unwrap_or(false) {
                     sep_kind = 2;
                     j += 2;
-                } else if t.is_word("and") && !single && verse.is_none() {
-                    // "Micah 6 and 8": a verse only when the number cannot be a chapter.
-                    if let Some(m) = read_number(toks, j + 1) {
-                        if m.value as usize > vers.chapter_count(book)
-                            && (m.value as u16) <= vers.verse_count(book, chapter)
-                        {
-                            sep_kind = 5;
-                            j += 1;
-                        }
-                    }
-                } else if (t.kind == TK::Num
-                    || (t.kind == TK::Word
-                        && read_number(toks, j).map(|n| !n.ordinal).unwrap_or(false)))
-                    && !starts_book_again(toks, j)
+                } else if read_number(toks, j + 1).map(|n| n.digits).unwrap_or(false)
+                    && !starts_book_again(toks, j + 1)
                 {
-                    // space-separated "Matthew 5 44"
-                    sep_kind = 4;
+                    sep_kind = 3;
+                    j += 1;
                 }
-                // "starting in verse 3", "beginning at verse 3"
-                if sep_kind == 0 {
-                    let mut k = j;
-                    let mut skipped = 0;
-                    while let Some(w) = toks.get(k) {
-                        if w.kind == TK::Word
-                            && matches!(
-                                w.text.as_str(),
-                                "starting"
-                                    | "beginning"
-                                    | "begin"
-                                    | "start"
-                                    | "in"
-                                    | "at"
-                                    | "from"
-                                    | "the"
-                            )
-                            && skipped < 3
-                        {
-                            k += 1;
-                            skipped += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    if skipped > 0 && toks.get(k).map(is_verse_word).unwrap_or(false) {
-                        sep_kind = 2;
-                        j = k + 1;
+            } else if t.is_word("and") && toks.get(j + 1).map(is_verse_word).unwrap_or(false) {
+                sep_kind = 2;
+                j += 2;
+            } else if t.is_word("and") && !single && verse.is_none() {
+                // "Micah 6 and 8": a verse only when the number cannot be a chapter.
+                if let Some(m) = read_number(toks, j + 1) {
+                    if m.value as usize > vers.chapter_count(book)
+                        && (m.value as u16) <= vers.verse_count(book, chapter)
+                    {
+                        sep_kind = 5;
+                        j += 1;
                     }
                 }
+            } else if (t.kind == TK::Num
+                || (t.kind == TK::Word
+                    && read_number(toks, j).map(|n| !n.ordinal).unwrap_or(false)))
+                && !starts_book_again(toks, j)
+            {
+                // space-separated "Matthew 5 44"
+                sep_kind = 4;
             }
-            if sep_kind != 0 {
-                if let Some(m) = read_number(toks, j) {
-                    let vv = m.value as u16;
-                    let ok_digits = sep_kind != 4 || m.digits || !m.ordinal;
-                    // A space-separated second number that is followed by more digits is not a verse.
-                    if ok_digits && vv >= 1 && vv <= vers.verse_count(book, chapter) {
-                        verse = Some(vv);
-                        next = m.next;
-                        if sep_kind == 3 || sep_kind == 4 {
-                            conf -= 0.03;
-                        }
-                    } else if sep_kind == 1 || sep_kind == 2 {
-                        // "John 3:99" doesn't exist: reject the whole reference.
-                        return None;
+            // "starting in verse 3", "beginning at verse 3"
+            if sep_kind == 0 {
+                let mut k = j;
+                let mut skipped = 0;
+                while let Some(w) = toks.get(k) {
+                    if w.kind == TK::Word
+                        && matches!(
+                            w.text.as_str(),
+                            "starting"
+                                | "beginning"
+                                | "begin"
+                                | "start"
+                                | "in"
+                                | "at"
+                                | "from"
+                                | "the"
+                        )
+                        && skipped < 3
+                    {
+                        k += 1;
+                        skipped += 1;
+                    } else {
+                        break;
                     }
+                }
+                if skipped > 0 && toks.get(k).map(is_verse_word).unwrap_or(false) {
+                    sep_kind = 2;
+                    j = k + 1;
                 }
             }
         }
-        end_verse = verse;
-
-        // Verse tail (ranges and lists), or chapter ranges.
-        if let Some(fv) = verse {
-            let run = read_verse_tail(toks, next, book, chapter, fv, vers);
-            end_verse = Some(run.last);
-            end_chapter = run.last_chapter;
-            extra = run.extra;
-            next = run.next;
-            clamped |= run.clamped;
-            let _ = run.ranged;
-        } else if toks.get(next).map(|t| t.is_dash()).unwrap_or(false) && verse.is_none() && !single
-        {
-            // A hyphen can stand for the colon: "Matthew 5-9-12".
-            let dash_next = next + 1;
-            let m = read_number(toks, dash_next).filter(|m| m.digits);
-            let three = m
-                .map(|m| {
-                    toks.get(m.next).map(|t| t.is_dash()).unwrap_or(false)
-                        && read_number(toks, m.next + 1)
-                            .map(|x| x.digits)
-                            .unwrap_or(false)
-                })
-                .unwrap_or(false);
-            let beyond_chapters = m
-                .map(|m| m.value as usize > vers.chapter_count(book))
-                .unwrap_or(false);
-            if let (Some(m), true) = (m, three || beyond_chapters) {
-                let v2 = m.value as u16;
-                if v2 >= 1 && v2 <= vers.verse_count(book, chapter) {
-                    verse = Some(v2);
-                    let run = read_verse_tail(toks, m.next, book, chapter, v2, vers);
-                    end_verse = Some(run.last);
-                    end_chapter = run.last_chapter;
-                    extra = run.extra;
-                    next = run.next;
-                    clamped |= run.clamped;
-                    conf -= 0.1;
-                    notes.push("hyphen as chapter-verse separator");
-                } else if !three && m.value > chapter as u32 && m.value <= 200 {
-                    // Chapter range past the book's end (e.g. "Genesis 48-55", where 55 is also > verse count of ch 48).
-                    clamped = true;
-                    if chapters > chapter {
-                        chapter_range_end = Some(chapters);
-                    }
+        if sep_kind != 0 {
+            if let Some(m) = read_number(toks, j) {
+                let vv = m.value as u16;
+                let ok_digits = sep_kind != 4 || m.digits || !m.ordinal;
+                // A space-separated second number that is followed by more digits is not a verse.
+                if ok_digits && vv >= 1 && vv <= vers.verse_count(book, chapter) {
+                    verse = Some(vv);
                     next = m.next;
-                }
-            } else if let Some((conn, k)) = read_connector(toks, next) {
-                if conn == Conn::Range {
-                    let mut kk = k;
-                    if toks.get(kk).map(is_chapter_word).unwrap_or(false) {
-                        kk += 1;
+                    if sep_kind == 3 || sep_kind == 4 {
+                        conf -= 0.03;
                     }
-                    if let Some(m) = read_number(toks, kk) {
-                        if m.value > chapter as u32 && m.value <= 200 {
-                            let c2 = m.value as u16;
-                            if c2 <= chapters {
-                                chapter_range_end = Some(c2);
-                                next = m.next;
-                            } else {
-                                clamped = true;
-                                if chapters > chapter {
-                                    chapter_range_end = Some(chapters);
-                                }
-                                next = m.next;
-                            }
-                        }
-                    }
+                } else if sep_kind == 1 || sep_kind == 2 {
+                    // "John 3:99" doesn't exist: reject the whole reference.
+                    return None;
                 }
             }
+        }
+    }
+    end_verse = verse;
+
+    // Verse tail (ranges and lists), or chapter ranges.
+    if let Some(fv) = verse {
+        let run = read_verse_tail(toks, next, book, chapter, fv, vers);
+        end_verse = Some(run.last);
+        end_chapter = run.last_chapter;
+        extra = run.extra;
+        next = run.next;
+        clamped |= run.clamped;
+        let _ = run.ranged;
+    } else if toks.get(next).map(|t| t.is_dash()).unwrap_or(false) && verse.is_none() && !single {
+        // A hyphen can stand for the colon: "Matthew 5-9-12".
+        let dash_next = next + 1;
+        let m = read_number(toks, dash_next).filter(|m| m.digits);
+        let three = m
+            .map(|m| {
+                toks.get(m.next).map(|t| t.is_dash()).unwrap_or(false)
+                    && read_number(toks, m.next + 1)
+                        .map(|x| x.digits)
+                        .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        let beyond_chapters = m
+            .map(|m| m.value as usize > vers.chapter_count(book))
+            .unwrap_or(false);
+        if let (Some(m), true) = (m, three || beyond_chapters) {
+            let v2 = m.value as u16;
+            if v2 >= 1 && v2 <= vers.verse_count(book, chapter) {
+                verse = Some(v2);
+                let run = read_verse_tail(toks, m.next, book, chapter, v2, vers);
+                end_verse = Some(run.last);
+                end_chapter = run.last_chapter;
+                extra = run.extra;
+                next = run.next;
+                clamped |= run.clamped;
+                conf -= 0.1;
+                notes.push("hyphen as chapter-verse separator");
+            } else if !three && m.value > chapter as u32 && m.value <= 200 {
+                // Chapter range past the book's end (e.g. "Genesis 48-55", where 55 is also > verse count of ch 48).
+                clamped = true;
+                if chapters > chapter {
+                    chapter_range_end = Some(chapters);
+                }
+                next = m.next;
+            }
         } else if let Some((conn, k)) = read_connector(toks, next) {
-            // chapter range: "Genesis 1-3", "Genesis chapters 1 through 3"
             if conn == Conn::Range {
                 let mut kk = k;
                 if toks.get(kk).map(is_chapter_word).unwrap_or(false) {
@@ -1297,103 +1309,81 @@ impl Detector {
                 }
             }
         }
+    } else if let Some((conn, k)) = read_connector(toks, next) {
+        // chapter range: "Genesis 1-3", "Genesis chapters 1 through 3"
+        if conn == Conn::Range {
+            let mut kk = k;
+            if toks.get(kk).map(is_chapter_word).unwrap_or(false) {
+                kk += 1;
+            }
+            if let Some(m) = read_number(toks, kk) {
+                if m.value > chapter as u32 && m.value <= 200 {
+                    let c2 = m.value as u16;
+                    if c2 <= chapters {
+                        chapter_range_end = Some(c2);
+                        next = m.next;
+                    } else {
+                        clamped = true;
+                        if chapters > chapter {
+                            chapter_range_end = Some(chapters);
+                        }
+                        next = m.next;
+                    }
+                }
+            }
+        }
+    }
 
-        let start_point = Point { chapter, verse };
-        let end_point = if let Some(c2) = chapter_range_end {
-            Point {
-                chapter: c2,
-                verse: None,
-            }
-        } else {
-            Point {
-                chapter: end_chapter,
-                verse: end_verse,
-            }
-        };
-        let parsed = Parsed {
-            start: start_point,
-            end: end_point,
-            extra,
-            confidence: conf,
-            note: String::new(),
-        };
-        let reference = format_reference(book, &parsed);
-        let start = toks[bi].start;
-        let end = toks[next - 1].end;
-        if verse.is_none() && chapter_range_end.is_none() {
-            conf -= 0.05;
+    let start_point = Point { chapter, verse };
+    let end_point = if let Some(c2) = chapter_range_end {
+        Point {
+            chapter: c2,
+            verse: None,
         }
-        if clamped {
-            conf -= 0.15;
-            notes.push("clamped");
-        }
-        let _ = parsed.confidence;
-        let _ = &parsed.note;
-        let r = Reference {
-            reference,
-            book: book_name(book).to_string(),
-            book_number: book + 1,
-            start_point,
-            end_point,
-            extra: parsed.extra.clone(),
-            start,
-            end,
-            text: text[start..end].to_string(),
-            confidence: conf.clamp(0.0, 1.0),
-            kind: Kind::Explicit,
-            time: times[bi],
-            clamped,
-            note: notes.join(", "),
-        };
-        let ctx = Context {
-            book,
-            chapter: Some(if verse.is_some() {
-                end_chapter
-            } else {
-                chapter_range_end.unwrap_or(chapter)
-            }),
+    } else {
+        Point {
+            chapter: end_chapter,
             verse: end_verse,
-            tok: next,
-            pos: end,
-            time: times[bi],
-            from_mention: false,
-        };
-        Some((r, next, Some(ctx)))
+        }
+    };
+    let reference = format_reference(book, start_point, end_point, &extra);
+    let start = toks[bi].start;
+    let end = toks[next - 1].end;
+    if verse.is_none() && chapter_range_end.is_none() {
+        conf -= 0.05;
     }
-}
-
-/// "of 21", "of chapter 2", "in chapter 4" after a verse number: the chapter is named after the verse.
-fn read_of_chapter(
-    toks: &[Tok],
-    i: usize,
-    book: usize,
-    vers: Versification,
-) -> Option<(u16, usize)> {
-    let t = toks.get(i)?;
-    if !(t.is_word("of") || t.is_word("in")) {
-        return None;
+    if clamped {
+        conf -= 0.15;
+        notes.push("clamped");
     }
-    let mut k = i + 1;
-    let mut had_word = false;
-    if toks.get(k).map(is_chapter_word).unwrap_or(false) {
-        k += 1;
-        had_word = true;
-    }
-    let n = read_number(toks, k)?;
-    if !had_word && !n.digits {
-        return None;
-    }
-    let ch = n.value as u16;
-    if ch < 1 || ch > vers.chapter_count(book) as u16 {
-        return None;
-    }
-    Some((ch, n.next))
+    let r = Reference {
+        reference,
+        book: book_name(book).to_string(),
+        book_number: book + 1,
+        start_point,
+        end_point,
+        extra,
+        start,
+        end,
+        text: text[start..end].to_string(),
+        confidence: conf.clamp(0.0, 1.0),
+        kind: Kind::Explicit,
+        time,
+        clamped,
+        note: notes.join(", "),
+        alternatives: Vec::new(),
+    };
+    Some((r, next))
 }
 
 /// A book named after a continuation: "verse 20 in Jude", "verse 11 in chapter 11 of Hebrews",
 /// "chapter 12 of Hebrews", "verse 3 back in Genesis chapter 4".
 /// Returns (book, chapter if named, next token).
-fn book_after(toks: &[Tok], i: usize, vers: Versification) -> Option<(usize, Option<u16>, usize)> {
+pub(crate) fn book_after(
+    toks: &Toks,
+    i: usize,
+    vers: Versification,
+) -> Option<(usize, Option<u16>, usize)> {
     let mut k = i;
     let mut skipped = 0;
     let mut saw_prep = false;
@@ -1404,6 +1394,7 @@ fn book_after(toks: &[Tok], i: usize, vers: Versification) -> Option<(usize, Opt
                 "in" | "of"
                     | "back"
                     | "there"
+                    | "here"
                     | "over"
                     | "from"
                     | "the"
@@ -1482,499 +1473,28 @@ fn book_after(toks: &[Tok], i: usize, vers: Versification) -> Option<(usize, Opt
     Some((book, chapter, next))
 }
 
-/// "verse 23 with me in chapter 4", "verse 12, chapter 5": chapter word right after a verse.
-fn chapter_after_verse(toks: &[Tok], i: usize) -> Option<(u16, usize)> {
+/// The chapter named right after a verse: "verse 23 with me in chapter 4", "verse 12,
+/// chapter 5", "verse 7 of 18", "verse 2 here in 15".
+pub(crate) fn chapter_after_verse(toks: &Toks, i: usize) -> Option<(u16, usize)> {
     let mut k = i;
-    let mut skipped = 0;
+    let mut placed = false;
     while let Some(w) = toks.get(k) {
         let filler = w.kind == TK::Word
             && matches!(
                 w.text.as_str(),
-                "in" | "of" | "with" | "me" | "us" | "there" | "back"
+                "in" | "of" | "with" | "me" | "us" | "there" | "here" | "back" | "the"
             );
-        if (w.is_punct(',') || filler) && skipped < 4 {
-            k += 1;
-            skipped += 1;
-        } else {
+        if !(w.is_punct(',') || filler) || k - i >= 4 {
             break;
         }
+        placed = w.is_word("in") || w.is_word("of");
+        k += 1;
     }
-    if !toks.get(k).map(is_chapter_word).unwrap_or(false) {
+    let bare = !toks.get(k).map(is_chapter_word).unwrap_or(false);
+    let n = read_number(toks, if bare { k } else { k + 1 })?;
+    // Without the word "chapter" only digits right after "in" or "of" will do.
+    if (bare && !(placed && n.digits && !n.ordinal)) || !(1..=150).contains(&n.value) {
         return None;
     }
-    let n = read_number(toks, k + 1)?;
     Some((n.value as u16, n.next))
-}
-
-impl Detector {
-    fn in_window(&self, c: &Context, tok_start: usize, time: Option<f64>) -> bool {
-        match (c.time, time) {
-            (Some(a), Some(b)) => b - a <= self.opts.continuation_window_secs,
-            _ => tok_start.saturating_sub(c.pos) <= self.opts.continuation_window_chars,
-        }
-    }
-
-    /// Continuations: "verse 17", "verses 8 through 13", "chapter 4", "the next verse".
-    fn parse_continuation(
-        &self,
-        text: &str,
-        toks: &[Tok],
-        times: &[Option<f64>],
-        i: usize,
-        ctx: Option<&Context>,
-    ) -> Option<(Reference, usize, Option<Context>)> {
-        let t = &toks[i];
-        if t.kind != TK::Word {
-            return None;
-        }
-        let fallback = Context {
-            book: 0,
-            chapter: None,
-            verse: None,
-            tok: i,
-            pos: 0,
-            time: None,
-            from_mention: true,
-        };
-        let vers = self.opts.versification;
-        let have_ctx = ctx.is_some();
-        let c = ctx.unwrap_or(&fallback);
-
-        // "the next verse", "the following verse", "the previous verse"
-        if self.opts.relative_verses && have_ctx {
-            let mut k = i;
-            if t.is_word("the") {
-                k += 1;
-            }
-            if let Some(w) = toks.get(k) {
-                if w.kind == TK::Word
-                    && matches!(
-                        w.text.as_str(),
-                        "next" | "following" | "previous" | "preceding"
-                    )
-                {
-                    let dir: i32 = if matches!(w.text.as_str(), "next" | "following") {
-                        1
-                    } else {
-                        -1
-                    };
-                    if let Some(v) = toks.get(k + 1) {
-                        if v.is_word("verse") {
-                            let (Some(ch), Some(vs)) = (c.chapter, c.verse) else {
-                                return None;
-                            };
-                            if !self.in_window(c, t.start, times[i]) {
-                                return None;
-                            }
-                            let nv = vs as i32 + dir;
-                            if nv < 1 || nv > vers.verse_count(c.book, ch) as i32 {
-                                return None;
-                            }
-                            let nv = nv as u16;
-                            let next = k + 2;
-                            let start = t.start;
-                            let end = toks[next - 1].end;
-                            let p = Point {
-                                chapter: ch,
-                                verse: Some(nv),
-                            };
-                            let parsed = Parsed {
-                                start: p,
-                                end: p,
-                                extra: vec![],
-                                confidence: 0.7,
-                                note: String::new(),
-                            };
-                            let r = Reference {
-                                reference: format_reference(c.book, &parsed),
-                                book: book_name(c.book).to_string(),
-                                book_number: c.book + 1,
-                                start_point: p,
-                                end_point: p,
-                                extra: vec![],
-                                start,
-                                end,
-                                text: text[start..end].to_string(),
-                                confidence: 0.7,
-                                kind: Kind::Continuation,
-                                time: times[i],
-                                clamped: false,
-                                note: "relative verse".into(),
-                            };
-                            let nc = Context {
-                                book: c.book,
-                                chapter: Some(ch),
-                                verse: Some(nv),
-                                tok: next,
-                                pos: end,
-                                time: times[i],
-                                from_mention: false,
-                            };
-                            return Some((r, next, Some(nc)));
-                        }
-                    }
-                }
-            }
-        }
-
-        // "chapter N" continuation
-        if is_chapter_word(t) {
-            if !have_ctx {
-                return None;
-            }
-            let n = read_number(toks, i + 1)?;
-            if !self.in_window(c, t.start, times[i]) {
-                return None;
-            }
-            let ch = n.value as u16;
-            if ch < 1 || ch > vers.chapter_count(c.book) as u16 {
-                return None;
-            }
-            let mut next = n.next;
-            let mut verse: Option<u16> = None;
-            let mut end_point = Point {
-                chapter: ch,
-                verse: None,
-            };
-            let mut extra = vec![];
-            let mut clamped = false;
-            // optional verse: "chapter 2, verse 5", "chapter 2 verse 5", "chapter 2:5"
-            let mut j = next;
-            let mut found = false;
-            if let Some(x) = toks.get(j) {
-                if x.is_punct(',') && toks.get(j + 1).map(is_verse_word).unwrap_or(false) {
-                    j += 2;
-                    found = true;
-                } else if is_verse_word(x) || x.is_punct(':') {
-                    j += 1;
-                    found = true;
-                }
-            }
-            if found {
-                if let Some(m) = read_number(toks, j) {
-                    let vv = m.value as u16;
-                    if vv >= 1 && vv <= vers.verse_count(c.book, ch) {
-                        verse = Some(vv);
-                        let run = read_verse_tail(toks, m.next, c.book, ch, vv, vers);
-                        end_point = Point {
-                            chapter: run.last_chapter,
-                            verse: Some(run.last),
-                        };
-                        extra = run.extra;
-                        clamped = run.clamped;
-                        next = run.next;
-                    } else {
-                        return None;
-                    }
-                }
-            }
-            let start_point = Point { chapter: ch, verse };
-            let parsed = Parsed {
-                start: start_point,
-                end: end_point,
-                extra: extra.clone(),
-                confidence: 0.75,
-                note: String::new(),
-            };
-            let start = t.start;
-            let end = toks[next - 1].end;
-            let mut conf: f32 = if c.from_mention { 0.7 } else { 0.8 };
-            let note = if clamped {
-                conf = (conf - 0.15).max(0.0);
-                "chapter continuation, clamped".into()
-            } else {
-                "chapter continuation".into()
-            };
-            let r = Reference {
-                reference: format_reference(c.book, &parsed),
-                book: book_name(c.book).to_string(),
-                book_number: c.book + 1,
-                start_point,
-                end_point,
-                extra,
-                start,
-                end,
-                text: text[start..end].to_string(),
-                confidence: conf,
-                kind: Kind::Continuation,
-                time: times[i],
-                clamped,
-                note,
-            };
-            let nc = Context {
-                book: c.book,
-                chapter: Some(end_point.chapter),
-                verse: end_point.verse,
-                tok: next,
-                pos: end,
-                time: times[i],
-                from_mention: false,
-            };
-            return Some((r, next, Some(nc)));
-        }
-
-        // "verse N" / "verses N ..."
-        if is_verse_word(t) {
-            let n = read_number(toks, i + 1)?;
-            // No chapter in view, but the book and chapter may be named after the verse.
-            if c.chapter.is_none() || !self.in_window(c, t.start, times[i]) {
-                let v = n.value as u16;
-                if let Some((b2, Some(ch2), nx)) = book_after(toks, n.next, vers) {
-                    if v >= 1 && v <= vers.verse_count(b2, ch2) {
-                        let run = read_verse_tail(toks, nx, b2, ch2, v, vers);
-                        let next = run.next.max(nx);
-                        let start_point = Point {
-                            chapter: ch2,
-                            verse: Some(v),
-                        };
-                        let end_point = Point {
-                            chapter: run.last_chapter,
-                            verse: Some(run.last),
-                        };
-                        let parsed = Parsed {
-                            start: start_point,
-                            end: end_point,
-                            extra: run.extra.clone(),
-                            confidence: 0.9,
-                            note: String::new(),
-                        };
-                        let start = t.start;
-                        let end = toks[next - 1].end;
-                        let conf = if run.clamped { 0.75 } else { 0.9 };
-                        let note = if run.clamped {
-                            "book named after the verse, clamped".into()
-                        } else {
-                            "book named after the verse".into()
-                        };
-                        let r = Reference {
-                            reference: format_reference(b2, &parsed),
-                            book: book_name(b2).to_string(),
-                            book_number: b2 + 1,
-                            start_point,
-                            end_point,
-                            extra: run.extra,
-                            start,
-                            end,
-                            text: text[start..end].to_string(),
-                            confidence: conf,
-                            kind: Kind::Explicit,
-                            time: times[i],
-                            clamped: run.clamped,
-                            note,
-                        };
-                        let nc = Context {
-                            book: b2,
-                            chapter: Some(run.last_chapter),
-                            verse: Some(run.last),
-                            tok: next,
-                            pos: end,
-                            time: times[i],
-                            from_mention: false,
-                        };
-                        return Some((r, next, Some(nc)));
-                    }
-                }
-            }
-            let ch = c.chapter?;
-            if !have_ctx || !self.in_window(c, t.start, times[i]) {
-                return None;
-            }
-            let v = n.value as u16;
-            if v < 1 || v > vers.verse_count(c.book, ch) {
-                return None;
-            }
-            // "verse 3 of chapter 2"? ignore.
-            let book_follows = book_after(toks, n.next, vers).is_some();
-            let mut ch = ch;
-            let mut after = n.next;
-            if !book_follows {
-                if let Some((ch2, nx)) = read_of_chapter(toks, n.next, c.book, vers) {
-                    ch = ch2;
-                    after = nx;
-                }
-            }
-            // "verse 23 with me in chapter 4", "Verse 12, chapter 5": the chapter
-            // is named right after the verse.
-            if !book_follows && (after == n.next || Some(ch) == c.chapter) {
-                if let Some((ch2, nx)) = chapter_after_verse(toks, after) {
-                    if ch2 >= 1 && ch2 <= vers.chapter_count(c.book) as u16 {
-                        ch = ch2;
-                        after = nx;
-                    }
-                }
-            }
-            if v > vers.verse_count(c.book, ch) {
-                return None;
-            }
-            let mut run = read_verse_tail(toks, after, c.book, ch, v, vers);
-            let mut book = c.book;
-            let mut rebooked = false;
-            if let Some((b2, ch2, nx)) = book_after(toks, run.next, vers) {
-                let ch_new = ch2.unwrap_or(if b2 == c.book {
-                    ch
-                } else if vers.is_single_chapter(b2) {
-                    1
-                } else {
-                    0
-                });
-                if ch_new >= 1 && v <= vers.verse_count(b2, ch_new) {
-                    book = b2;
-                    ch = ch_new;
-                    run = read_verse_tail(toks, nx, book, ch, v, vers);
-                    // keep the span through the named book
-                    if run.next < nx {
-                        run.next = nx;
-                    }
-                    rebooked = true;
-                }
-            }
-            let _ = rebooked;
-            let next = run.next;
-            let start_point = Point {
-                chapter: ch,
-                verse: Some(v),
-            };
-            let end_point = Point {
-                chapter: run.last_chapter,
-                verse: Some(run.last),
-            };
-            let parsed = Parsed {
-                start: start_point,
-                end: end_point,
-                extra: run.extra.clone(),
-                confidence: 0.8,
-                note: String::new(),
-            };
-            let start = t.start;
-            let end = toks[next - 1].end;
-            // Lower confidence if the verse word is plural but only one number? no.
-            let mut conf: f32 = if c.from_mention { 0.7 } else { 0.85 };
-            if !n.digits {
-                conf -= 0.0;
-            }
-            let note = if run.clamped {
-                conf = (conf - 0.15).max(0.0);
-                "verse continuation, clamped".into()
-            } else {
-                "verse continuation".into()
-            };
-            let r = Reference {
-                reference: format_reference(book, &parsed),
-                book: book_name(book).to_string(),
-                book_number: book + 1,
-                start_point,
-                end_point,
-                extra: run.extra,
-                start,
-                end,
-                text: text[start..end].to_string(),
-                confidence: conf,
-                kind: Kind::Continuation,
-                time: times[i],
-                clamped: run.clamped,
-                note,
-            };
-            let nc = Context {
-                book,
-                chapter: Some(run.last_chapter),
-                verse: Some(run.last),
-                tok: next,
-                pos: end,
-                time: times[i],
-                from_mention: false,
-            };
-            return Some((r, next, Some(nc)));
-        }
-        None
-    }
-}
-
-impl Detector {
-    fn run(&self, text: &str, toks: &[Tok], times: &[Option<f64>]) -> Vec<Reference> {
-        let mut out = Vec::new();
-        let mut ctx: Option<Context> = None;
-        let mut i = 0;
-        while i < toks.len() {
-            if let Some(b) = match_book(toks, i) {
-                if let Some((r, next, c)) = self.parse_explicit(text, toks, times, i, &b) {
-                    if let Some(c) = c {
-                        ctx = Some(c);
-                    }
-                    out.push(r);
-                    i = next;
-                    continue;
-                }
-                // A book named without numbers still sets the context, unless it
-                // is an ordinary word ("mark", "acts").
-                // ...or it is capitalized and is not a person's name ("Acts", "Judges").
-                // Only when a chapter or verse follows right away ("look at Acts.
-                // Chapter 23"), so a passing mention does not lose later verses.
-                let mut f = b.end;
-                if toks
-                    .get(f)
-                    .map(|t| t.kind != TK::Word && t.kind != TK::Num)
-                    .unwrap_or(false)
-                {
-                    f += 1;
-                }
-                let followed = toks
-                    .get(f)
-                    .map(|t| is_chapter_word(t) || is_verse_word(t))
-                    .unwrap_or(false);
-                let caps_common = b.common_word
-                    && toks[i].caps
-                    && b.book.map(book_name) != Some("Job")
-                    && followed;
-                if (!b.common_word || caps_common) && !b.abbrev_only {
-                    if let Some(book) = b.book {
-                        // Naming the book already in view ("Jonah rose...") keeps its chapter.
-                        let same = ctx.as_ref().map(|c| c.book == book).unwrap_or(false);
-                        let keep_chapter = if same {
-                            ctx.as_ref().and_then(|c| c.chapter)
-                        } else {
-                            None
-                        };
-                        let keep_verse = if same {
-                            ctx.as_ref().and_then(|c| c.verse)
-                        } else {
-                            None
-                        };
-                        ctx = Some(Context {
-                            book,
-                            chapter: if self.opts.versification.is_single_chapter(book) {
-                                Some(1)
-                            } else {
-                                keep_chapter
-                            },
-                            verse: keep_verse,
-                            tok: i,
-                            pos: toks[i].start,
-                            time: times[i],
-                            from_mention: true,
-                        });
-                    } else if let Some(g) = b.group {
-                        if let Some(c) = ctx.as_mut() {
-                            if g.contains(&c.book) {
-                                c.pos = toks[i].start;
-                                c.time = times[i];
-                            }
-                        }
-                    }
-                }
-                i = b.end;
-                continue;
-            }
-            if let Some((r, next, c)) = self.parse_continuation(text, toks, times, i, ctx.as_ref())
-            {
-                if let Some(c) = c {
-                    ctx = Some(c);
-                }
-                out.push(r);
-                i = next;
-                continue;
-            }
-            i += 1;
-        }
-        out
-    }
 }

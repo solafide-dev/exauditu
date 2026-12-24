@@ -8,13 +8,34 @@
 //! modern English Bibles and FreeShow), with ranges that run past the end of a
 //! chapter or book clamped to the last valid verse or chapter.
 //!
-//! TODO: quote matching. Noticing a verse that is read aloud without its citation
-//! (for example by comparing the words with a Bible text) is not done yet.
+//! A bare "verse 17" or "chapter 4" goes to the sermon's main passage, worked out from
+//! what has been named and read most so far, or to a side passage in use moments ago;
+//! the other one is given in [`Reference::alternatives`]. [`Session`] does this live, as
+//! each piece of a transcript arrives, and never uses later speech.
+//!
+//! ```
+//! use exauditu_scripture::Detector;
+//!
+//! let mut session = Detector::default().session();
+//! session.push_text("Turn with me to Romans 8.");
+//! let found = session.push_text("Look at verse 28.");
+//! assert_eq!(found[0].reference, "Romans 8:28");
+//! ```
+//!
+//! With a [`BibleText`] the detector also hears when a passage already named is being
+//! read aloud. The `bsb` feature builds one in.
+//!
+//! TODO: quote matching. Noticing a verse that is read aloud when its passage has not
+//! been named (a search of the whole Bible) is not done yet.
 
 mod books;
 mod detect;
+mod session;
+mod text;
 pub mod versification;
 
 pub use books::{book_count, book_index, book_name, chapter_count, verse_count};
-pub use detect::{Detector, Kind, Options, Point, Reference, TimedSegment};
+pub use detect::{Alternative, Detector, Kind, Options, Point, Reference, TimedSegment};
+pub use session::Session;
+pub use text::BibleText;
 pub use versification::Versification;

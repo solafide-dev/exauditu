@@ -257,6 +257,13 @@ impl BookTable {
             .find(|(w, _)| w.as_slice() == words)
             .map(|(_, v)| v.as_slice())
     }
+
+    /// Do these words begin a longer name?
+    pub fn starts_name(&self, words: &[&str]) -> bool {
+        self.entries
+            .iter()
+            .any(|(w, _)| w.len() > words.len() && w.iter().zip(words).all(|(a, b)| a == b))
+    }
 }
 
 /// The display name of a book, "Psalms" shown as "Psalm" for a single psalm.

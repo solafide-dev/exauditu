@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ExAuditu</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <nav class="bar" id="bar">
+    <span class="name">ExAuditu</span>
+    <a class="tab" href="#live">Live</a>
+    <a class="tab" href="#plugins">Plugins</a>
+    <a class="tab" href="#audio">Audio</a>
+    <a class="tab" href="#speech">Speech</a>
+    <a class="tab" href="#settings">Settings</a>
+    <span class="muted crumb" id="crumb"></span>
+    <span class="muted small push" id="version"></span>
+  </nav>
+  <div class="note" id="note" role="status" hidden>
+    <b id="note-word"></b><span id="note-text"></span>
+    <button class="btn push" id="note-close" type="button">Close</button>
+  </div>
+  <main id="place"></main>
+</body>
+</html>

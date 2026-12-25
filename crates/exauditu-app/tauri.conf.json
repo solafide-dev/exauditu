@@ -1,0 +1,68 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "ExAuditu",
+  "version": "0.1.0",
+  "identifier": "dev.solafide.exauditu",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "externalBin": [
+      "binaries/exauditu-ffmpeg",
+      "binaries/exauditu"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "../../LICENSE": "licenses/LICENSE.txt",
+      "../../NOTICE": "licenses/NOTICE.txt",
+      "../../licenses/*": "licenses/",
+      "../../third_party/*": "licenses/ffmpeg/"
+    },
+    "shortDescription": "Live transcription that acts on what is said",
+    "longDescription": "ExAuditu is a free program from Sola Fide that listens to live audio, writes down what is said on the computer itself, and notices things in it: a Bible passage being named, or a phrase you choose. It can then tell other software.",
+    "publisher": "Sola Fide",
+    "category": "Utility",
+    "license": "MIT",
+    "copyright": "Copyright (c) 2026 the Sola Fide contributors",
+    "windows": {
+      "nsis": {
+        "installerHooks": "windows/hooks.nsh"
+      },
+      "wix": {
+        "fragmentPaths": [
+          "windows/path.wxs"
+        ],
+        "componentRefs": [
+          "ExAudituPath"
+        ]
+      }
+    },
+    "linux": {
+      "deb": {
+        "depends": [
+          "libasound2"
+        ]
+      },
+      "rpm": {
+        "depends": [
+          "alsa-lib"
+        ]
+      }
+    }
+  }
+}

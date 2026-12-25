@@ -1,0 +1,125 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build and attach downloads to (for example v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - name: macOS Apple silicon
+            os: macos-latest
+            target: aarch64-apple-darwin
+          # On an Intel Mac, because the speech library is fetched for the system it is on.
+          - name: macOS Intel
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+          # An older Ubuntu, so that the program runs on older systems too.
+          - name: Linux x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the release tag
+        id: tag
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+            tag="${{ inputs.tag }}"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Check the tag is this version
+        shell: bash
+        run: |
+          grep -q '^version = "${{ steps.tag.outputs.version }}"$' Cargo.toml || { echo "Cargo.toml has another version than ${{ steps.tag.outputs.tag }}"; exit 1; }
+          grep -q '"version": "${{ steps.tag.outputs.version }}"' crates/exauditu-app/tauri.conf.json || { echo "tauri.conf.json has another version than ${{ steps.tag.outputs.tag }}"; exit 1; }
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libxdo-dev patchelf
+
+      - name: Fetch the speech library and check it
+        shell: bash
+        run: scripts/fetch-sherpa-onnx.sh
+
+      - name: Fetch the bundled ffmpeg
+        shell: bash
+        run: scripts/fetch-ffmpeg.sh ${{ matrix.target }}
+
+      - name: Build the command-line program the desktop app bundles
+        shell: bash
+        run: scripts/bundle-cli.sh
+
+      - name: Test
+        run: cargo test --workspace
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: crates/exauditu-app
+          tagName: ${{ steps.tag.outputs.tag }}
+          releaseName: "ExAuditu ${{ steps.tag.outputs.tag }}"
+          releaseBody: |
+            ExAuditu is a free program from [Sola Fide](https://solafide.dev) that listens to live audio and writes down what is said, on the computer itself. Its plugins notice things in the words, such as a Bible passage being named or a phrase you choose, and it can then tell other software. It runs on Windows, macOS and Linux, as an icon beside the clock with a window.
+
+            This is a pre-release.
+
+            ## Downloads
+
+            There is **one installer per system**, and it installs everything: the window and tray icon, the command-line program `exauditu`, and ffmpeg. The speech model (up to 850 MB) is downloaded the first time you press Start or Check this computer.
+
+            | System | Download |
+            | --- | --- |
+            | Windows x64 | [ExAuditu_${{ steps.tag.outputs.version }}_x64-setup.exe](https://github.com/solafide-dev/exauditu/releases/download/${{ steps.tag.outputs.tag }}/ExAuditu_${{ steps.tag.outputs.version }}_x64-setup.exe) or [ExAuditu_${{ steps.tag.outputs.version }}_x64_en-US.msi](https://github.com/solafide-dev/exauditu/releases/download/${{ steps.tag.outputs.tag }}/ExAuditu_${{ steps.tag.outputs.version }}_x64_en-US.msi) |
+            | macOS, Apple silicon | [ExAuditu_${{ steps.tag.outputs.version }}_aarch64.dmg](https://github.com/solafide-dev/exauditu/releases/download/${{ steps.tag.outputs.tag }}/ExAuditu_${{ steps.tag.outputs.version }}_aarch64.dmg) |
+            | macOS, Intel | [ExAuditu_${{ steps.tag.outputs.version }}_x64.dmg](https://github.com/solafide-dev/exauditu/releases/download/${{ steps.tag.outputs.tag }}/ExAuditu_${{ steps.tag.outputs.version }}_x64.dmg) |
+            | Linux x64 | [ExAuditu_${{ steps.tag.outputs.version }}_amd64.deb](https://github.com/solafide-dev/exauditu/releases/download/${{ steps.tag.outputs.tag }}/ExAuditu_${{ steps.tag.outputs.version }}_amd64.deb), [ExAuditu_${{ steps.tag.outputs.version }}_amd64.AppImage](https://github.com/solafide-dev/exauditu/releases/download/${{ steps.tag.outputs.tag }}/ExAuditu_${{ steps.tag.outputs.version }}_amd64.AppImage) or [ExAuditu-${{ steps.tag.outputs.version }}-1.x86_64.rpm](https://github.com/solafide-dev/exauditu/releases/download/${{ steps.tag.outputs.tag }}/ExAuditu-${{ steps.tag.outputs.version }}-1.x86_64.rpm) |
+
+            ## Opening it the first time
+
+            The builds are not code-signed, so the system may warn you:
+
+            - **Windows:** if it says "Windows protected your PC", choose **More info**, then **Run anyway**.
+            - **macOS:** if it says the app cannot be opened, open **System Settings > Privacy & Security** and choose **Open Anyway**. Then say yes when it asks to use the microphone.
+            - **Linux AppImage:** make it executable first: `chmod +x ExAuditu_${{ steps.tag.outputs.version }}_amd64.AppImage`.
+
+            Closing the window leaves ExAuditu running beside the clock (in the menu bar on a Mac). To end it, choose **Quit** there.
+
+            ## The command line
+
+            - Windows: `exauditu` in a new terminal.
+            - macOS: `/Applications/ExAuditu.app/Contents/MacOS/exauditu`.
+            - Linux `.deb` or `.rpm`: `exauditu`. AppImage: put the command after its name, as in `./ExAuditu_${{ steps.tag.outputs.version }}_amd64.AppImage devices`.
+
+            ## Licences
+
+            ExAuditu is MIT licensed. ffmpeg is a separate program that it runs: an LGPL build from [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) on Windows and Linux, and a GPL build from [ffmpeg.martin-riedl.de](https://ffmpeg.martin-riedl.de/) on macOS. Its source is at [ffmpeg.org](https://ffmpeg.org/download.html) and from those projects. Each speech model has a licence of its own, shown under Speech before it is downloaded.
+          releaseDraft: false
+          prerelease: true

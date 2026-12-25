@@ -1,2 +1,6 @@
 /target
 /eval-out
+/dist
+/third_party/FFMPEG-*
+crates/exauditu-app/gen/
+crates/exauditu-app/binaries/exauditu-*

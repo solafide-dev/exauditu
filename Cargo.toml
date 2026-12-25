@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/exauditu",
+    "crates/exauditu-app",
     "crates/exauditu-core",
     "crates/exauditu-eval",
     "crates/exauditu-plugin",

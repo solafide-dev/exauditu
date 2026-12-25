@@ -1,0 +1,40 @@
+[package]
+name = "exauditu-app"
+description = "ExAuditu desktop app: the window and tray icon around live transcription, plugins and actions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "exauditu_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "exauditu-app"
+path = "src/main.rs"
+
+[features]
+# Made-up plugins, detections and speech, to look at the window without a microphone or a
+# model. Only for working on the window; never in an installer.
+sample = []
+# The Whisper engine, on the graphics card.
+whisper = ["exauditu-speech/whisper"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+exauditu-speech = { path = "../exauditu-speech" }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+toml_edit = "0.25"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_Console"] }

@@ -231,7 +231,11 @@ args = ["/church/hymn.sh", "{{number}}"]
 
 ## When an action fires
 
-A plugin says what it noticed at once, and grows surer as more words are heard. For "John three sixteen" that may be John 3 first, with a confidence of 0.43, then John 3:16 with 0.89, and John 3:16 with 0.97 once the preacher has gone on. An action fires **once** on the way. You choose when, with `fire`:
+A plugin says what it noticed at once, and grows surer as more words are heard. For "John three sixteen" that may be John 3 first, with a confidence of 0.43, then John 3:16 with 0.89, and John 3:16 with 0.97 once the preacher has gone on. An action fires **once** on the way.
+
+![Psalm 118 in the log, with a dashed border and a bar that shows how sure it is so far](images/growing.png)
+
+You choose when, with `fire`:
 
 | Setting | What happens |
 | --- | --- |

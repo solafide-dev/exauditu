@@ -1,24 +1,5 @@
 import { h, button, meter } from "./dom.js";
-import { mark, clock } from "./words.js";
-
-const TYPES = { webhook: "Webhook", api: "API call", command: "Command" };
-const ENDED = { fired: "", dismissed: "Dismissed", lapsed: "Nobody pressed Fire in time", withdrawn: "It was nothing after all" };
-
-/** What became of each action: [word, its colour, action, type, the rest]. */
-function results(d) {
-  const done = d.results.map((r) => [!r.ok ? "Failed" : r.update === "correction" ? "Corrected" : "Fired", r.ok ? "ok" : "bad", r.action, TYPES[r.kind],
-    r.summary === d.summary && d.results.length < 2 ? r.result : `${r.summary}, ${r.result}`]);
-  const ran = new Set(d.results.map((r) => r.action));
-  const rest = d.actions.filter((a) => !ran.has(a.action) || (a.does === "fired" && a.why)).map((a) => {
-    if (a.does === "fired" && a.why) return ["Not corrected", "muted", a.action, null, a.why];
-    // Until it is settled, it may still fire.
-    if (a.does === "nothing" && !d.ended) return [d.settled ? "Not fired" : "Not yet", "muted", a.action, null, a.why || ""];
-    if (d.ended && ENDED[d.ended.how]) return [ENDED[d.ended.how], "muted", a.action, null, ""];
-    if (a.does === "wait" && !d.ended) return ["Waiting", "amb", a.action, null, "for a click"];
-    return ["Firing", "muted", a.action, null, ""];
-  });
-  return [...done, ...rest];
-}
+import { mark, clock, results } from "./words.js";
 
 export default function live(app) {
   const [bar, level] = meter();

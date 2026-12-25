@@ -47,3 +47,23 @@ export function typed(kind, text) {
 export const megabytes = (bytes) => `${Math.round(bytes / 1e6)} MB`;
 
 export const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+
+const TYPES = { webhook: "Webhook", api: "API call", command: "Command" };
+const ENDED = { dismissed: "Dismissed", lapsed: "Nobody pressed Fire in time", withdrawn: "It was nothing after all" };
+
+/** What became of each action of a detection: [word, its colour, action, type, the rest]. */
+export function results(d) {
+  const done = d.results.map((r) => [!r.ok ? "Failed" : r.update === "correction" ? "Corrected" : "Fired", r.ok ? "ok" : "bad", r.action, TYPES[r.kind],
+    r.summary === d.summary && d.results.length < 2 ? r.result : `${r.summary}, ${r.result}`]);
+  const ran = new Set(d.results.map((r) => r.action));
+  const rest = d.actions.filter((a) => !ran.has(a.action) || (a.does === "fired" && a.why)).map((a) => {
+    const ended = d.ended && ENDED[d.ended.how];
+    if (a.does === "fired" && a.why) return ["Not corrected", "muted", a.action, null, a.why];
+    if (a.does === "wait" && !d.ended) return ["Waiting", "amb", a.action, null, "for a click"];
+    if (ended && (a.does === "wait" || a.why === "it was let go")) return [ended, "muted", a.action, null, ""];
+    // Until it is settled, it may still fire.
+    if (a.does === "nothing") return [d.settled ? "Not fired" : "Not yet", "muted", a.action, null, a.why || ""];
+    return ["Firing", "muted", a.action, null, ""];
+  });
+  return [...done, ...rest];
+}

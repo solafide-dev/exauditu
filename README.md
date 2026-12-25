@@ -4,197 +4,73 @@
 
 # ExAuditu
 
-ExAuditu listens to a sermon as it is preached. It writes down the words as they are spoken, and says which Bible passage has just been named, about a second after the preacher says it. It is free, from [Sola Fide](https://solafide.dev).
+ExAuditu listens to a sermon as it is preached, writes down the words, and notices things in them: a Bible passage being named, or a phrase you choose. Then it does what you have set up: it tells your slides program which verse was named, or starts a program of yours. It is free, from [Sola Fide](https://solafide.dev), and runs on Windows, macOS and Linux.
 
-- **Everything happens on your own computer.** No sound and no text is sent anywhere. The internet is needed once, to download the speech model.
-- **It hears whatever your computer hears**: a microphone, the feed from the sound desk, a recording, or sound sent by another program.
+![The ExAuditu window: the words on the left, and on the right the passages noticed and the actions fired](docs/images/live.png)
+
+- **Everything happens on your own computer.** No sound and no text is sent anywhere, except by the actions you set up. The internet is needed once, to download the speech model.
+- **It hears what your computer hears**: a microphone, the feed from the sound desk, a recording, or an internet stream.
+- **Two plugins come with it.** One hears [Bible passages](docs/bible-plugin.md), and follows along when only "verse 17" is said. The other hears [phrases of your own](docs/phrases-plugin.md), such as "hymn number 342".
+- **You decide what happens.** An [action](docs/actions.md) can call a web address, or run a program. It can fire by itself, only when ExAuditu is sure enough, or after you click.
 - **It picks the speech engine that suits your computer**, by trying it. No special graphics card is needed.
-- **Other programs can use what it hears.** It can write every word and every passage as [JSON](#json-for-other-programs), so that something else can act on it.
 
-It is a command-line program: you type a command in a window, and it answers there. ExAuditu is meant to grow into a tool that does things when something is said, of any kind; the Bible references are the first thing it can recognize. It works beside [VivaVox](https://github.com/solafide-dev/vivavox) and any other audio source, and is separate from [ChurchKit](https://github.com/solafide-dev/church-kit).
+It works beside [VivaVox](https://github.com/solafide-dev/vivavox), which records the service, and is separate from [ChurchKit](https://github.com/solafide-dev/church-kit).
 
 The name comes from Romans 10:17 in the Vulgate, *fides ex auditu*, "faith comes from hearing" (*ex auditu*, Latin for "from hearing").
 
-## Install it
+## Get it
 
-ExAuditu runs on Windows, macOS and Linux. You build it on your computer once, which takes a few minutes and three steps.
+There is no release to download yet. Until there is, you can [build it yourself](#building-it-yourself).
 
-**1. Install Rust and Git.** Get Rust from [rustup.rs](https://rustup.rs) and Git from [git-scm.com](https://git-scm.com/downloads). On Windows, say yes when Rust offers to install the Visual Studio C++ tools. On Linux, also install the sound library's files: `sudo apt install build-essential libasound2-dev`.
+When there is one, it will be on the [releases page](https://github.com/solafide-dev/exauditu/releases): one installer for each system, with the window, the `exauditu` command and everything they need.
 
-**2. Get ExAuditu and build it.** Open a terminal (on Windows, PowerShell) and type:
+## The window
 
-```bash
-git clone https://github.com/solafide-dev/exauditu
-cd exauditu
-cargo install --path crates/exauditu
-```
+ExAuditu sits beside the clock, and its window has five places:
 
-Build it from inside its folder, as here, because it has settings there that the build needs.
+| Place | What it is for |
+| --- | --- |
+| **Live** | Start and Stop. The words as they are spoken, what was noticed, and what was done about it. Anything waiting for your click is at the top. |
+| **Plugins** | What to listen for, and the actions |
+| **Audio** | Where the sound comes from |
+| **Speech** | The speech engine, and its model |
+| **Settings** | Starting by itself, and how long logs are kept |
 
-**3. Let it look at your computer:**
+To begin, choose the sound under **Audio** and press **Start** under **Live**. [Getting started](docs/getting-started.md) goes through it step by step, to the first passage sent to another program.
 
-```bash
-exauditu check
-```
+## The guides
 
-This downloads the speech model, tries it for a few seconds and tells you what it chose. The two models it chooses between are 850 MB together, and are downloaded once. If a download is cut off, type the command again and it carries on.
+| Guide | What it is for |
+| --- | --- |
+| [Getting started](docs/getting-started.md) | Installing, choosing the sound, and listening for the first time |
+| [Audio sources](docs/audio-sources.md) | A sound input, a recording, or a stream |
+| [Speech engines](docs/speech-engines.md) | The automatic choice, choosing one yourself, and the models |
+| [The Bible plugin](docs/bible-plugin.md) | What it hears, and the details it gives |
+| [The Phrases plugin](docs/phrases-plugin.md) | Listening for your own words |
+| [Actions](docs/actions.md) | Doing something about it |
+| [The settings file](docs/settings-file.md) | Every setting |
+| [The command line](docs/command-line.md) | Every command, and JSON for other programs |
+| [Writing a plugin](docs/writing-a-plugin.md) | For programmers |
+| [When something goes wrong](docs/troubleshooting.md) | No sound, falling behind, an action failing |
 
-## Use it
+They are also listed, in the order to read them, in [docs/README.md](docs/README.md).
 
-See which sound inputs there are:
+## The command line
 
-```bash
-exauditu devices
-```
-
-Listen to the computer's usual input, or to one you name. Part of the name is enough:
+The `exauditu` command does the same without a window, with the same settings:
 
 ```bash
 exauditu listen
-exauditu listen --device "Line In"
 ```
-
-You will see something like this, with the passages marked `>>`:
 
 ```text
-[0:12:04] Turn with me to the gospel of John chapter three
-    >> John 3
-[0:12:07] verse sixteen
+[0:12:04] Turn with me to the gospel of John chapter three verse sixteen for God
     >> John 3:16
-[0:12:08] For God so loved the world.
+       Tell the slides computer: fired for John 3:16, 200 OK
+[0:12:09] so loved the world.
 ```
 
-A passage is shown as soon as it could be complete, so "John three" shows John 3, and John 3:16 follows when "sixteen" is said. If the words after it show it was no passage at all, it says `>> not John 3`. Press Ctrl+C to stop.
-
-If the sound input is unplugged, ExAuditu says so, waits, and carries on when it is back.
-
-**A recording.** WAV, MP3, M4A, FLAC and OGG files work, as fast as your computer can go. Other kinds, such as Opus or a video, work when [ffmpeg](https://ffmpeg.org/download.html) is installed. With `--real-time` it takes as long as the recording, which is a good way to see how it will do on a Sunday:
-
-```bash
-exauditu listen --file sermon.mp3
-exauditu listen --file sermon.mp3 --real-time
-```
-
-**A sound desk with many channels.** If the desk sends each microphone as a channel of its own, listen only to the preacher's. Here, the third:
-
-```bash
-exauditu listen --device "USB Mixer" --channel 3
-```
-
-**A stream.** ExAuditu can listen to an internet or network stream (HTTP audio, HLS, RTMP, RTSP or SRT). This needs [ffmpeg](https://ffmpeg.org/download.html). If the stream drops, ExAuditu says so and keeps trying until it is back:
-
-```bash
-exauditu listen --stream https://example.org/live.m3u8
-```
-
-**Sound from another program.** Anything that can send plain samples can feed it, as ffmpeg does here:
-
-```bash
-ffmpeg -loglevel error -i service.mkv -f s16le -ac 1 -ar 16000 - | exauditu listen --stdin
-```
-
-The samples are 16-bit little-endian, one channel, 16,000 a second. For others, say so with `--rate`, `--channels` and `--format f32le`.
-
-## Choosing an engine
-
-A speech engine is the part that turns sound into words. There are three, and unless you say otherwise ExAuditu chooses between the first two.
-
-| Engine | Good at | Needs | Download |
-| --- | --- | --- | --- |
-| `nemotron` | Quick and accurate. The first choice. | A fairly strong processor, and 2 GB of free memory | 661 MB |
-| `zipformer` | Quick and light. Misses more. | Nearly any computer of the last ten years | 190 MB |
-| `whisper` | The most accurate, but it answers only when the speaker pauses, some seconds later. | A graphics card, and [a build that includes it](#building-with-whisper) | 574 MB |
-
-**How it chooses.** It looks at how much memory is free, then gives Nemotron 12 seconds of sound, on about half the processor's cores, because your presentation software needs the rest. If Nemotron finishes in half that time or less, it is used. If not, Zipformer is. The answer is remembered. To see it, or to check again after changing something in the computer:
-
-```bash
-exauditu check
-exauditu check --again
-```
-
-**If the computer struggles during a service.** When Nemotron has been more than 3 seconds behind the speaker for 10 seconds, ExAuditu changes to Zipformer, tells you, and goes on from the same place. It then starts with Zipformer from there on, until you type `exauditu check --again`.
-
-If an engine is ever 30 seconds behind, ExAuditu leaves out the sound it has not got to, says so, and goes on from the present.
-
-**Choosing yourself.** Name one for this time:
-
-```bash
-exauditu listen --engine zipformer
-```
-
-Or for always, in the settings file. This command makes the file, if there is none, and says where it is:
-
-```bash
-exauditu settings
-```
-
-Open it in any text editor. It explains each setting: what to listen to (`[audio]`), and the engine and how many processor threads it may use (`[speech]`). What you type after `listen` goes before the file. An engine you name is always used, whatever the computer; if it falls behind, ExAuditu tells you but does not change it.
-
-### The models
-
-`exauditu models` lists the speech models, their licences and where they are kept. `exauditu models fetch` downloads the two that are chosen between, so that a computer can be made ready while it has internet; add a name, such as `whisper`, for another.
-
-They come from the public pages of the projects that prepare them, always the same version, and each file is checked before it is used. Nemotron is licensed by NVIDIA Corporation under the NVIDIA Open Model License: free to use, in a church too. Please read it: using the model means accepting it. The licence is kept beside each model, and all are in [`licenses/`](licenses) and [NOTICE](NOTICE).
-
-## JSON, for other programs
-
-With `--json`, `listen` writes one JSON object to a line, as things happen, on standard output. Messages for a person go to standard error.
-
-```bash
-exauditu listen --json
-```
-
-Every line has:
-
-| Field | Meaning |
-| --- | --- |
-| `type` | What happened: `started`, `partial`, `final`, `reference`, `notice` or `stopped` |
-| `elapsed` | Seconds since listening began, by the clock |
-| `heard` | Seconds of sound the engine has worked through. With live sound, `elapsed` less `heard` is how far behind it is. |
-
-All other times (`start`, `end`) are seconds of sound from the beginning, counting any that was left out. New fields and types may be added; ignore those you do not know.
-
-**`started`** comes first: `engine` (`nemotron`, `zipformer` or `whisper`), `threads`, `reason` (one line on why that engine) and `source`.
-
-**`partial`** is the phrase being spoken, all of it so far. **`final`** is the same phrase when it is over; it will not change.
-
-```json
-{"elapsed":6.131,"heard":5.6,"type":"partial","phrase":3,"start":3.2,"end":5.44,"text":"turn to John three","settled":3,"words":[{"text":"turn","start":3.2,"end":3.44},{"text":"to","start":3.52,"end":3.6},{"text":"John","start":4.4,"end":4.64},{"text":"three","start":5.2,"end":5.44}]}
-```
-
-| Field | Meaning |
-| --- | --- |
-| `phrase` | Its number. Each `partial` replaces the one before with the same number, and so does the `final`. |
-| `text` | The words as they were heard: "one Samuel twenty eight" stays that way here |
-| `settled` | How many words, from the first, will not change. Only the last word ever may. |
-| `words` | Each word with its times |
-
-**`reference`** is a Bible passage:
-
-```json
-{"elapsed":6.695,"heard":6.16,"type":"reference","id":4,"state":"early","reference":"John 3:16","book":"John","book_number":43,"from":{"chapter":3,"verse":16},"to":{"chapter":3,"verse":16},"kind":"explicit","confidence":0.97,"text":"John three sixteen","start":4.4,"end":5.92}
-```
-
-| Field | Meaning |
-| --- | --- |
-| `id` | Its number. The same number again is a correction, and replaces the one before. |
-| `state` | `early`: right if nothing more is said; "John 3" may yet become "John 3:16". `certain`: the speaker has gone on, and this is it. `withdrawn`: it was no reference after all. |
-| `reference` | As it is written: `John 3:16-18` |
-| `book`, `book_number` | The name, and 1 for Genesis to 66 for Revelation |
-| `from`, `to` | The first and last chapter and verse. `verse` is null when only a chapter was named. |
-| `also` | More verses, when a list was named: the 18 of `John 3:16, 18`. Left out when there are none. |
-| `kind` | `explicit` when the book was named, `continuation` for a bare "verse 17" |
-| `confidence` | From 0 to 1 |
-| `text`, `start`, `end` | The words it was found in, and when they were said |
-| `alternatives` | Other passages a bare "verse 17" may mean, the likeliest first. Left out when there are none. |
-
-To act at once, use `early` and be ready to correct it. To act once, wait for `certain`, which comes with the next words, or after 2.5 seconds of silence.
-
-**`notice`** is something a person should know. `text` says it, and `code` is one of `behind` (the engine cannot keep up), `engine_changed`, `sound_dropped` (some was left out to catch up), `device_lost`, `device_back`, `stream_lost`, `stream_back` and `source_failed`.
-
-**`stopped`** comes last.
-
-`exauditu devices --json` and `exauditu check --json` write one JSON object or list each.
+`exauditu listen --json` writes every word and every detection as JSON, for another program to read. `exauditu devices` lists the sound inputs, `exauditu listen --file sermon.mp3` goes through a recording, and `exauditu --headless` runs by the settings file alone. [The command line](docs/command-line.md) has them all.
 
 ## Which references it finds
 
@@ -255,12 +131,53 @@ The remaining mistakes are mostly of these kinds:
 
 ## For developers
 
+### Building it yourself
+
+**1. Install Rust and Git.** Get Rust from [rustup.rs](https://rustup.rs) and Git from [git-scm.com](https://git-scm.com/downloads). On Windows, say yes when Rust offers to install the Visual Studio C++ tools. On Linux, also install what the window and the sound need:
+
+```bash
+sudo apt install build-essential curl libasound2-dev libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+```
+
+**2. Get ExAuditu**, and the two programs that the window carries with it. On Windows, type these in Git Bash:
+
+```bash
+git clone https://github.com/solafide-dev/exauditu
+cd exauditu
+scripts/fetch-ffmpeg.sh x86_64-unknown-linux-gnu
+scripts/bundle-cli.sh
+```
+
+In place of `x86_64-unknown-linux-gnu`, give your own system: `x86_64-pc-windows-msvc` for Windows, `aarch64-apple-darwin` for a Mac with an Apple chip, or `x86_64-apple-darwin` for one with an Intel chip.
+
+**3. Open the window:**
+
+```bash
+cargo run --release -p exauditu-app
+```
+
+To make the installers, `cargo install tauri-cli`, then `cargo tauri build` in `crates/exauditu-app`.
+
+For the command line alone, step 2 needs only the first two lines, and then:
+
+```bash
+cargo install --path crates/exauditu
+```
+
+Build from inside the folder, because it has settings there that the build needs. A recording in an unusual format, or a stream, then needs [ffmpeg](https://ffmpeg.org/download.html) on the computer.
+
 ### As a library
 
-`exauditu-speech` has one interface for every engine, and `live::listen`, which does all of the above and calls you with each event. That includes `What::Level`, about ten times a second, for a sound meter; the program does not print it.
+`exauditu-speech` has one interface for every engine, and `live::listen`, which calls you with each event. `exauditu-core` has a `Hub`: give it the settled text, and it runs the plugins, fires the actions and keeps the log. The window and the command line are both made of these two.
 
 ```rust
-use exauditu_speech::{audio::{Channel, Source}, live, EngineKind};
+use exauditu_core::{paths, Hub, Piece};
+use exauditu_speech::{audio::{Channel, Source}, live::{self, What}, EngineKind};
+
+let hub = Hub::open(paths::settings_file()?, Some(paths::data_dir()?), |event| {
+    println!("{}", event.to_json());
+})?;
+hub.start_session()?;
 
 let plan = live::Plan {
     engine: EngineKind::Nemotron,
@@ -268,10 +185,15 @@ let plan = live::Plan {
     reason: "a test".into(),
     fallback: Some(EngineKind::Zipformer),
 };
-live::listen(plan, Source::Device(None), Channel::Mix, stop, &mut |event| {
-    println!("{:?}", event.what);
+live::listen(plan, Source::Device(None), Channel::Mix, stop, &mut |event| match event.what {
+    What::Settled(p) => hub.on_text(&Piece { text: p.text, start: p.start, end: p.end }),
+    What::Pause => hub.flush(),
+    _ => {}
 })?;
+hub.end_session();
 ```
+
+[INTERFACE.md](crates/exauditu-core/INTERFACE.md) describes the hub and its events.
 
 `exauditu-scripture` is the reference detector by itself. A session takes the transcript as it arrives:
 
@@ -292,7 +214,7 @@ A piece that stops in the middle of what may be a reference ("Look at verse 4") 
 
 ### Building with Whisper
 
-Whisper is left out of the usual build, because it needs more to build, and a program that has it will not start on a computer without a graphics driver.
+Whisper is left out of the usual build and of the installers, because it needs more to build, and a program that has it will not start on a computer without a graphics driver.
 
 ```bash
 cargo install --path crates/exauditu --features whisper
@@ -307,6 +229,7 @@ On Windows and Linux it uses Vulkan rather than NVIDIA's CUDA. Vulkan is part of
 
 ```bash
 cargo test --workspace
+node --test crates/exauditu-app/ui-tests/words.test.js
 ```
 
 These need no model. One of them is left out unless asked for, because it needs ffmpeg: `cargo test -p exauditu-speech --lib -- --ignored`. One more test runs the real engines on recordings of your own:
@@ -317,6 +240,12 @@ EXAUDITU_TEST_AUDIO=sermon.wav cargo test -p exauditu-speech --release -- --igno
 ```
 
 Set `EXAUDITU_HOME` to a folder to keep models and settings there instead of the usual place.
+
+The tables of settings and details in the guides, and the pages in `docs/reference/`, are written from the code, and a test fails when they are out of date:
+
+```bash
+cargo run -p exauditu-core --example write-reference
+```
 
 ### Measuring the detector
 
@@ -354,17 +283,18 @@ There is no Bible text here to regenerate: it comes with Scriptorium, at the rel
 
 ### Layout
 
-- `crates/exauditu`: the `exauditu` program.
+- `crates/exauditu-app`: the window, the tray icon and the installers. See [its README](crates/exauditu-app/README.md).
+- `crates/exauditu`: the `exauditu` program for the command line.
 - `crates/exauditu-speech`: sound input, the speech engines and models, the choice between them, and listening.
 - `crates/exauditu-core`: the plugins put together with the actions they fire, their settings and the log of each session. Its [INTERFACE.md](crates/exauditu-core/INTERFACE.md) describes it.
 - `crates/exauditu-plugin`: what a plugin is. See [Writing a plugin](docs/writing-a-plugin.md).
 - `crates/plugins/`: the plugins, Bible and Phrases. Their details are in [docs/reference/plugins.md](docs/reference/plugins.md), and their settings in [docs/reference/settings.md](docs/reference/settings.md).
 - `crates/exauditu-scripture`: the reference detector and versification tables.
 - `crates/exauditu-eval`: the `exauditu-eval` tool, for measuring the detector.
-- `scripts/`: writes the versification tables, and fetches the speech library with a checksum.
+- `scripts/`: writes the versification tables, fetches the speech library with a checksum, and fetches the ffmpeg that the installers carry.
 - `branding/` and `docs/images/`: logo, icon, and README banner.
 - `licenses/`: the licences of the speech models. `NOTICE`: everything by others that is used here.
 
 ## License
 
-MIT, the same as ChurchKit and VivaVox. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The speech models have [licences of their own](#the-models).
+MIT, the same as ChurchKit and VivaVox. See [LICENSE](LICENSE) and [NOTICE](NOTICE). The speech models have [licences of their own](docs/speech-engines.md#the-models), in [`licenses/`](licenses). ffmpeg, a separate program that the installers carry, has its own too.

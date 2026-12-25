@@ -167,8 +167,9 @@ const APP: &[Row] = &[(
 const ALL_ACTIONS: &[Row] = &[
     ("name", "Your name for it. No two actions of a plugin may have the same.", ""),
     ("type", "`\"webhook\"`, `\"api\"` or `\"command\"`", "`\"webhook\"`"),
-    ("fire", "`\"auto\"`: always. `\"above\"`: when the plugin is at least as sure as `confidence`. `\"ask\"`: it waits in the window for a click, for a minute.", "`\"above\"`"),
+    ("fire", "`\"auto\"`: at the first report. `\"above\"`: as soon as the plugin is as sure as `confidence`. `\"ask\"`: it waits in the window for a click, for a minute.", "`\"above\"`"),
     ("confidence", "How sure the plugin must be for `\"above\"`, from 0 to 1", "`0.85`"),
+    ("corrections", "If what it fired for turns out to be something else, `true` fires it again with that, marked as a correction. `false`: it fires once.", "`true`"),
     ("only", "Fire only when details have these values: `{ kind = \"explicit\" }`. With more than one, all must match.", "any"),
     ("quiet", "Seconds before the same detection fires this action again", "`5`"),
     ("time_limit", "Seconds it may take. After that it is stopped, and logged as failed.", "`10`"),
@@ -374,6 +375,7 @@ mod tests {
             args: vec!["x".into()],
             quiet: 1.0,
             time_limit: 1.0,
+            corrections: false,
             kind: ActionKind::Api,
             ..Action::default()
         };
@@ -393,6 +395,7 @@ mod tests {
         let d = Action::default();
         let usual = |name: &str| described.iter().find(|r| r.0 == name).unwrap().2;
         assert_eq!(usual("confidence"), format!("`{}`", d.confidence));
+        assert_eq!(usual("corrections"), format!("`{}`", d.corrections));
         assert_eq!(usual("quiet"), format!("`{}`", d.quiet));
         assert_eq!(usual("time_limit"), format!("`{}`", d.time_limit));
         assert_eq!(usual("secret_header"), format!("`\"{}\"`", d.secret_header));

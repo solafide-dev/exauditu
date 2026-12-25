@@ -170,20 +170,23 @@ time_limit = 60
     let loved = scriptorium_text(36);
     let went = |detection: u32, plugin: &str, action: &str, kind: &str, summary: &str| {
         let command = kind == "command";
-        json!({"type": "action", "detection": detection, "plugin": plugin, "action": action,
+        json!({"type": "action", "detection": detection, "revision": 1, "update": "new",
+            "plugin": plugin, "action": action,
             "kind": kind, "summary": summary, "ok": true,
             "result": if command { "exit 0" } else { "200 OK" },
             "reply": if command { "hymn 342" } else { "" }, "test": false})
     };
     let wanted = [
-        json!({"type": "detection", "id": 1, "plugin": "phrases", "kind": "phrase",
+        json!({"type": "detection", "id": 1, "revision": 1,
+            "update": "new", "settled": true, "plugin": "phrases", "kind": "phrase",
             "summary": "hymn · number 342", "confidence": 1.0,
             "heard": "hymn number three forty two", "start": 1.5, "end": 6.0,
             "fields": {"trigger": "hymn", "heard": "hymn number three forty two", "number": 342},
             "alternatives": [], "actions": [{"action": "program", "does": "fire"}],
             "no_action": false}),
         went(1, "phrases", "program", "command", "hymn · number 342"),
-        json!({"type": "detection", "id": 2, "plugin": "bible", "kind": "reference",
+        json!({"type": "detection", "id": 2, "revision": 1,
+            "update": "new", "settled": true, "plugin": "bible", "kind": "reference",
             "summary": "John 11:35", "confidence": 1.0, "heard": "John eleven verse thirty five",
             "start": 60.0, "end": 65.0, "fields": wept, "alternatives": [],
             "actions": [{"action": "hook", "does": "fire"}, {"action": "slides", "does": "fire"}],
@@ -191,7 +194,8 @@ time_limit = 60
         went(2, "bible", "hook", "webhook", "John 11:35"),
         went(2, "bible", "slides", "api", "John 11:35"),
         // Held until the pause: more numbers might have come.
-        json!({"type": "detection", "id": 3, "plugin": "bible", "kind": "reference",
+        json!({"type": "detection", "id": 3, "revision": 1,
+            "update": "new", "settled": true, "plugin": "bible", "kind": "reference",
             "summary": "John 11:36", "confidence": 0.85, "heard": "verse thirty six",
             "start": 80.0, "end": 82.0,
             "fields": verse(36, "continuation", &loved, "verse thirty six", json!(0.85)),

@@ -39,10 +39,17 @@ pub enum What {
     Problem(Problem),
 }
 
-/// A plugin noticed something.
+/// A plugin noticed something, or has more to say of what it noticed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Found {
+    /// The same in every report of one detection.
     pub id: u64,
+    /// Counts its reports, from 1.
+    pub revision: u32,
+    /// What this report changes.
+    pub update: Update,
+    /// This is the last report. Until then it may change.
+    pub settled: bool,
     pub plugin: String,
     pub kind: String,
     pub summary: String,
@@ -58,6 +65,31 @@ pub struct Found {
     pub no_action: bool,
 }
 
+/// What a report changes. For an action, whether it fires for the first time or again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Update {
+    /// The first of its detection.
+    New,
+    /// The same thing was found. How sure the plugin is has changed, or the words it heard.
+    Confidence,
+    /// Something else was found: "John 3" was John 3:16.
+    Correction,
+    /// It was nothing after all.
+    Withdrawn,
+}
+
+impl Update {
+    pub fn name(self) -> &'static str {
+        match self {
+            Update::New => "new",
+            Update::Confidence => "confidence",
+            Update::Correction => "correction",
+            Update::Withdrawn => "withdrawn",
+        }
+    }
+}
+
 /// Another reading of a detection.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reading {
@@ -69,7 +101,7 @@ pub struct Reading {
 pub struct Decision {
     pub action: String,
     pub does: Does,
-    /// Why nothing.
+    /// Why nothing, or why no correction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
 }
@@ -78,15 +110,22 @@ pub struct Decision {
 #[serde(rename_all = "lowercase")]
 pub enum Does {
     Fire,
+    /// It fires again, with what was found since.
+    Correct,
     Wait,
+    /// It fired for an earlier report, and does not fire again for this one.
+    Fired,
     Nothing,
 }
 
-/// A detection waiting for a click.
+/// A detection waiting for a click. Given again, with the same id, when the detection changes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Waiting {
     pub id: u64,
     pub detection: u64,
+    /// Of the detection.
+    pub revision: u32,
+    pub settled: bool,
     pub plugin: String,
     pub summary: String,
     pub confidence: f64,
@@ -113,6 +152,8 @@ pub enum Ended {
     Fired,
     Dismissed,
     Lapsed,
+    /// It was nothing after all, or no longer something the action is for.
+    Withdrawn,
 }
 
 /// How an action went.
@@ -121,6 +162,10 @@ pub struct ActionResult {
     /// Left out for a test.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detection: Option<u64>,
+    /// The report it was fired with.
+    pub revision: u32,
+    /// `new`, or `correction` when it had fired for an earlier report.
+    pub update: Update,
     pub plugin: String,
     pub action: String,
     pub kind: crate::ActionKind,
@@ -151,6 +196,9 @@ pub(crate) struct Sent {
     pub test: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<u64>,
+    pub revision: u32,
+    pub update: Update,
+    pub settled: bool,
     pub plugin: String,
     pub kind: String,
     pub summary: String,

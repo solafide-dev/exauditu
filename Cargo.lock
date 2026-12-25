@@ -1313,7 +1313,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "exauditu-core",
- "exauditu-scripture",
  "exauditu-speech",
  "serde",
  "serde_json",

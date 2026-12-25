@@ -15,7 +15,6 @@ const app = {
   phrases: new Map(),
   found: new Map(),
   waiting: new Map(),
-  hearing: null,
   busy: { check: null, downloads: {} },
   call,
   say,
@@ -76,12 +75,18 @@ async function show() {
 
 function take(event) {
   switch (event.type) {
-    case "status": app.status = event; if (event.state === "stopped") app.hearing = null; break;
-    case "began": app.phrases.clear(); app.found.clear(); app.waiting.clear(); app.hearing = null; break;
-    // A guess, which may still change. Nothing is done about it.
-    case "hearing": app.hearing = event.summary ? event : null; break;
+    case "status": app.status = event; break;
+    case "began": app.phrases.clear(); app.found.clear(); app.waiting.clear(); break;
     case "phrase": keep(app.phrases, event); break;
-    case "detection": keep(app.found, { ...event, results: [] }); break;
+    case "detection": {
+      // A later report takes the place of the one before, and keeps what was done about it.
+      const before = app.found.get(event.id);
+      const found = { ...event, results: before?.results || [], ended: before?.ended, first: before?.first || event.at };
+      // One that was nothing after all is only of interest if something was done about it.
+      if (event.update === "withdrawn" && !found.results.length && event.no_action) app.found.delete(event.id);
+      else keep(app.found, found);
+      break;
+    }
     case "action": {
       const found = app.found.get(event.detection);
       if (!found) return;

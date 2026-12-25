@@ -36,12 +36,15 @@ pub(crate) fn run(a: &Action, sent: &Sent) -> Outcome {
 }
 
 /// A detail by name: the plugin's own, or one that every detection has.
-fn detail(sent: &Sent, name: &str) -> Option<Value> {
+pub(crate) fn detail(sent: &Sent, name: &str) -> Option<Value> {
     sent.fields.get(name).cloned().or_else(|| match name {
         "plugin" => Some(sent.plugin.clone().into()),
         "summary" => Some(sent.summary.clone().into()),
         "heard" => Some(sent.heard.clone().into()),
         "confidence" => Some(sent.confidence.into()),
+        "settled" => Some(sent.settled.into()),
+        "revision" => Some(sent.revision.into()),
+        "update" => Some(sent.update.name().into()),
         _ => None,
     })
 }

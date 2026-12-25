@@ -50,6 +50,21 @@ pub struct BiblePlugin {
     session: Session,
     /// Where each piece begins in the session's text, and when it was said.
     pieces: Vec<(usize, f64, f64)>,
+    /// The last number given to a detection.
+    last_id: u64,
+    /// Passages reported early, and not settled yet.
+    open: Vec<Open>,
+    /// Those that can no longer be settled, because the session they were in is gone.
+    dropped: Vec<Detection>,
+}
+
+/// A passage that has been reported, and may still change.
+struct Open {
+    /// Its place in the session's text.
+    from: usize,
+    to: usize,
+    /// The last report of it.
+    said: Detection,
 }
 
 impl Default for BiblePlugin {
@@ -66,6 +81,9 @@ impl Default for BiblePlugin {
             set,
             bible,
             pieces: Vec::new(),
+            last_id: 0,
+            open: Vec::new(),
+            dropped: Vec::new(),
         }
     }
 }
@@ -179,13 +197,104 @@ impl BiblePlugin {
             .with("confidence", found.confidence)
     }
 
-    fn detections(&self, found: Vec<Reference>) -> Vec<Detection> {
-        found
+    fn wanted(&self, r: &Reference) -> bool {
+        (self.set.continuations || r.kind == Kind::Explicit)
+            && confidence(r.confidence) >= self.set.min_confidence
+    }
+
+    /// Take out the report of a passage at the same place, if there was one.
+    fn take_open(&mut self, r: &Reference) -> Option<Open> {
+        let same = |o: &Open| o.from < r.end && r.start < o.to;
+        let i = self.open.iter().position(same)?;
+        Some(self.open.remove(i))
+    }
+
+    fn new_id(&mut self) -> u64 {
+        self.last_id += 1;
+        self.last_id
+    }
+
+    /// Report what is settled now, under the number it had if it was reported early.
+    fn settled(&mut self, found: Vec<Reference>) -> Vec<Detection> {
+        let mut out = std::mem::take(&mut self.dropped);
+        for r in found {
+            let open = self.take_open(&r);
+            if self.wanted(&r) {
+                let id = open.map_or_else(|| self.new_id(), |o| o.said.id);
+                out.push(Detection {
+                    id,
+                    ..self.detection(&r)
+                });
+            } else {
+                out.extend(open.map(|o| nothing(o.said)));
+            }
+        }
+        // What was before this place and is not among them was nothing after all.
+        let to = self.session.settled_to();
+        let (over, open) = std::mem::take(&mut self.open)
             .into_iter()
-            .filter(|r| self.set.continuations || r.kind == Kind::Explicit)
-            .filter(|r| confidence(r.confidence) >= self.set.min_confidence)
-            .map(|r| self.detection(&r))
-            .collect()
+            .partition(|o| o.from < to);
+        self.open = open;
+        out.extend(over.into_iter().map(|o: Open| nothing(o.said)));
+        out
+    }
+
+    /// Report what the words heard so far come to, as far as that is new.
+    fn early(&mut self, begun: Option<&Piece>) -> Vec<Detection> {
+        let growing = begun.map(|p| TimedSegment {
+            start: p.start,
+            text: without_dots(&p.text),
+        });
+        let found = self.session.preview(growing.as_ref());
+        // Where the growing word stands in the text, for the time it was said.
+        let end = self.session.text().len();
+        self.pieces.extend(begun.map(|p| (end, p.start, p.end)));
+        let mut out = Vec::new();
+        let mut now = Vec::new();
+        for r in found {
+            let open = self.take_open(&r);
+            if !self.wanted(&r) {
+                // One already reported stays as it is until it is surer, or settled.
+                now.extend(open);
+                continue;
+            }
+            let new = Detection {
+                id: open.as_ref().map_or(0, |o| o.said.id),
+                settled: false,
+                ..self.detection(&r)
+            };
+            let said = match open {
+                Some(o) if o.said == new => new,
+                _ => {
+                    let id = if new.id == 0 { self.new_id() } else { new.id };
+                    let new = Detection { id, ..new };
+                    out.push(new.clone());
+                    new
+                }
+            };
+            now.push(Open {
+                from: r.start,
+                to: r.end,
+                said,
+            });
+        }
+        if begun.is_some() {
+            self.pieces.pop();
+            // Half a word may hide a reading for a moment.
+            now.append(&mut self.open);
+        }
+        let gone = std::mem::replace(&mut self.open, now);
+        out.extend(gone.into_iter().map(|o| nothing(o.said)));
+        out
+    }
+
+    /// Begin a new session. What was reported in the old one can no longer be settled.
+    fn start_afresh(&mut self) {
+        self.session = session(self.set.versification, &self.bible);
+        self.pieces.clear();
+        let open = std::mem::take(&mut self.open);
+        self.dropped
+            .extend(open.into_iter().map(|o| nothing(o.said)));
     }
 
     fn detection(&self, r: &Reference) -> Detection {
@@ -227,7 +336,17 @@ impl BiblePlugin {
                     )
                 })
                 .collect(),
+            ..Detection::default()
         }
+    }
+}
+
+/// The last report of a passage that was none after all.
+fn nothing(said: Detection) -> Detection {
+    Detection {
+        settled: true,
+        confidence: 0.0,
+        ..said
     }
 }
 
@@ -365,11 +484,11 @@ impl Plugin for BiblePlugin {
         }
         // Only these change what is heard. The others may be changed in the middle of a
         // sermon without forgetting its passage.
-        if new_bible || set.versification != self.set.versification {
-            self.session = session(set.versification, &self.bible);
-            self.pieces.clear();
-        }
+        let afresh = new_bible || set.versification != self.set.versification;
         self.set = set;
+        if afresh {
+            self.start_afresh();
+        }
         Ok(())
     }
 
@@ -382,27 +501,32 @@ impl Plugin for BiblePlugin {
         });
         let at = self.session.text().len() - long;
         self.pieces.push((at, piece.start, piece.end));
-        self.detections(found)
+        self.settled(found)
     }
 
-    fn on_next(&mut self, begun: &str) -> Vec<Detection> {
-        let found = self.session.next_begins(begun);
-        self.detections(found)
+    fn on_next(&mut self, begun: Option<&Piece>) -> Vec<Detection> {
+        let found = match begun {
+            Some(p) => self.session.next_begins(&p.text),
+            None => Vec::new(),
+        };
+        let mut out = self.settled(found);
+        out.extend(self.early(begun));
+        out
     }
 
     fn on_short_pause(&mut self) -> Vec<Detection> {
         let found = self.session.flush_verse();
-        self.detections(found)
+        self.settled(found)
     }
 
     fn flush(&mut self) -> Vec<Detection> {
         let found = self.session.flush();
-        self.detections(found)
+        self.settled(found)
     }
 
     fn reset(&mut self) {
-        self.session = session(self.set.versification, &self.bible);
-        self.pieces.clear();
+        self.start_afresh();
+        self.dropped.clear();
     }
 }
 
@@ -457,13 +581,99 @@ mod tests {
             end: start + 1.0,
         };
         assert_eq!(p.on_text(&piece("Turn to John three sixteen", 0.0)), []);
-        assert_eq!(p.on_next("th"), []);
-        let d = p.on_next("Dav");
+        assert!(!p.on_next(Some(&piece("th", 2.0)))[0].settled);
+        let d = p.on_next(Some(&piece("Dav", 2.0)));
         assert_eq!((d.len(), d[0].summary.as_str()), (1, "John 3:16"));
+        assert!(d[0].settled);
         assert_eq!((d[0].start, d[0].end), (0.0, 1.0));
         // Once only.
-        assert_eq!(p.on_next("David"), []);
+        assert_eq!(p.on_next(Some(&piece("David", 2.0))), []);
         assert_eq!(p.on_text(&piece("David says", 2.0)), []);
+        assert_eq!(p.flush(), []);
+    }
+
+    /// Say words as the program gives them: each is seen to begin, then is whole.
+    fn say(p: &mut BiblePlugin, words: &str) -> Vec<Detection> {
+        let mut out = Vec::new();
+        for w in words.split(' ') {
+            let start = p.pieces.len() as f64;
+            let piece = Piece {
+                text: w.into(),
+                start,
+                end: start + 0.5,
+            };
+            out.extend(p.on_next(Some(&piece)));
+            out.extend(p.on_text(&piece));
+        }
+        out.extend(p.on_next(None));
+        out
+    }
+
+    fn reports(d: &[Detection]) -> Vec<(u64, &str, f64, bool)> {
+        d.iter()
+            .map(|d| (d.id, &*d.summary, confidence(d.confidence), d.settled))
+            .collect()
+    }
+
+    #[test]
+    fn a_passage_is_reported_at_once_and_grows_surer() {
+        let mut p = BiblePlugin::default();
+        let d = say(&mut p, "Turn to John three sixteen");
+        assert_eq!(
+            reports(&d),
+            [
+                (1, "John 3", 0.427, false),
+                (1, "John 3:16", 0.892, false),
+                (1, "John 3:16", 0.931, false)
+            ]
+        );
+        // The time is that of the word it ends with, though that is not whole yet.
+        assert_eq!((d[1].start, d[1].end), (2.0, 4.5));
+        let d = say(&mut p, "to eighteen");
+        assert_eq!(
+            reports(&d),
+            [
+                (1, "John 3:16", 0.029, false),
+                (1, "John 3:16-18", 0.931, false)
+            ]
+        );
+        assert_eq!(
+            reports(&p.on_short_pause()),
+            [(1, "John 3:16-18", 0.97, true)]
+        );
+        assert_eq!(p.flush(), []);
+        // The next one has a number of its own.
+        assert_eq!(reports(&say(&mut p, "verse five"))[0].0, 2);
+    }
+
+    #[test]
+    fn a_passage_that_was_none_is_taken_back() {
+        let mut p = BiblePlugin::default();
+        let d = say(&mut p, "I told Mark two");
+        assert_eq!(reports(&d)[0].1, "Mark 2");
+        assert_eq!(reports(&say(&mut p, "things")), [(1, "Mark 2", 0.0, true)]);
+        assert_eq!(p.flush(), []);
+        // So is one in the middle when the numbering of the Bible is changed.
+        say(&mut p, "John three");
+        set(&mut p, json!({"versification": "vulgate"})).unwrap();
+        assert_eq!(reports(&p.flush()), [(2, "John 3", 0.0, true)]);
+        // A new session has forgotten everything.
+        say(&mut p, "John three");
+        p.reset();
+        assert_eq!(p.flush(), []);
+    }
+
+    #[test]
+    fn early_reports_keep_to_the_settings() {
+        let mut p = BiblePlugin::default();
+        set(&mut p, json!({"min_confidence": 0.9})).unwrap();
+        let d = say(&mut p, "John three sixteen");
+        assert_eq!(reports(&d)[0], (1, "John 3:16", 0.931, false));
+        // Less sure for a moment: the report stands until it is settled.
+        assert_eq!(say(&mut p, "to"), []);
+        assert_eq!(reports(&p.flush()), [(1, "John 3:16", 0.97, true)]);
+        set(&mut p, json!({"continuations": false})).unwrap();
+        assert_eq!(say(&mut p, "verse seventeen"), []);
         assert_eq!(p.flush(), []);
     }
 

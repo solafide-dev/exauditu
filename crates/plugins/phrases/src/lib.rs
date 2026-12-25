@@ -288,7 +288,7 @@ fn detection(trigger: &str, h: Heard, declared: &[(String, FieldKind)]) -> Detec
         start: h.start,
         end: h.end,
         fields,
-        alternatives: Vec::new(),
+        ..Detection::default()
     }
 }
 

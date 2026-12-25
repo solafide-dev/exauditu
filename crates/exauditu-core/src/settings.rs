@@ -89,9 +89,9 @@ pub enum ActionKind {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Fire {
-    /// Always.
+    /// At the first report.
     Auto,
-    /// When the plugin is this sure, or surer.
+    /// As soon as the plugin is this sure, or surer.
     #[default]
     Above,
     /// When someone clicks.
@@ -125,6 +125,9 @@ pub struct Action {
     pub folder: String,
     pub fire: Fire,
     pub confidence: f64,
+    /// Fire again when what it fired for turns out to be something else.
+    #[serde(skip_serializing_if = "is_true")]
+    pub corrections: bool,
     #[serde(skip_serializing_if = "Fields::is_empty")]
     pub only: Fields,
     #[serde(skip_serializing_if = "is_quiet")]
@@ -142,6 +145,9 @@ fn is_secret_header(v: &str) -> bool {
 }
 fn is_post(v: &str) -> bool {
     v == "POST"
+}
+fn is_true(v: &bool) -> bool {
+    *v
 }
 fn is_quiet(v: &f64) -> bool {
     *v == QUIET
@@ -166,6 +172,7 @@ impl Default for Action {
             folder: String::new(),
             fire: Fire::Above,
             confidence: 0.85,
+            corrections: true,
             only: Fields::new(),
             quiet: QUIET,
             time_limit: TIME_LIMIT,

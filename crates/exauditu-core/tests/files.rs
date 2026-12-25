@@ -363,8 +363,17 @@ fn the_command_line() {
     let text = cli::plugin_test(&hub, "phrases", &t, false).unwrap();
     assert_eq!(text, "[0:12:04] hymn · number 342  (1.00)  heard \"hymn number three forty two\"\n\n1 detection.\n");
     let text = cli::plugin_test(&hub, "bible", &t, true).unwrap();
-    let d: Detection = serde_json::from_str(&text).unwrap();
-    assert_eq!((d.summary.as_str(), d.start), ("John 3:16", 729.0));
+    let reports: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(reports.len() > 1 && reports[0]["settled"] == false);
+    let last = reports.last().unwrap();
+    assert_eq!(
+        (&last["summary"], &last["settled"], &last["id"]),
+        (&"John 3:16".into(), &true.into(), &reports[0]["id"])
+    );
+    assert_eq!(last["revision"], reports.len());
     assert!(cli::plugin_test(&hub, "nothing", &t, false)
         .unwrap_err()
         .contains("bible, phrases"));

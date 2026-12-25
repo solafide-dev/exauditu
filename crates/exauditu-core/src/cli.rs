@@ -70,8 +70,8 @@ pub fn plugins(hub: &Hub, json: bool) -> String {
     out.trim_end().to_string() + "\n"
 }
 
-/// `exauditu plugin test`: what a plugin notices in a transcript. No action is fired. With
-/// `json`, one detection on each line.
+/// `exauditu plugin test`: what a plugin notices in a transcript, given to it a word at a
+/// time as speech comes. No action is fired. With `json`, one report on each line.
 pub fn plugin_test(
     hub: &Hub,
     plugin: &str,
@@ -93,31 +93,48 @@ pub fn plugin_test(
     }
     let text = std::fs::read_to_string(transcript)
         .map_err(|e| format!("could not read {}: {e}", transcript.display()))?;
+    let words: Vec<Piece> = pieces(&text)?.iter().flat_map(words).collect();
     let mut found = Vec::new();
-    for piece in pieces(&text)? {
-        found.extend(tested.on_text(&piece));
+    for (i, word) in words.iter().enumerate() {
+        found.extend(tested.on_text(word));
+        found.extend(tested.on_next(words.get(i + 1)));
     }
     found.extend(tested.flush());
+    // Counted as the hub counts them.
+    let mut reports: std::collections::HashMap<u64, u32> = Default::default();
+    let mut settled = 0;
     let label = tested.info().label;
     let mut out = String::new();
     for d in &found {
+        let revision = match d.id {
+            0 => 1,
+            id => {
+                let n = reports.entry(id).or_default();
+                *n += 1;
+                *n
+            }
+        };
+        let nothing = d.settled && d.confidence == 0.0;
+        settled += usize::from(d.settled && !nothing);
         if json {
-            let _ = writeln!(
-                out,
-                "{}",
-                serde_json::to_string(d).map_err(|e| e.to_string())?
-            );
+            let mut line = serde_json::to_value(d).map_err(|e| e.to_string())?;
+            line["revision"] = revision.into();
+            let _ = writeln!(out, "{line}");
             continue;
         }
         let t = d.start.max(0.0) as u64;
         let _ = writeln!(
             out,
-            "[{}:{:02}:{:02}] {}  ({:.2})  heard \"{}\"",
+            "[{}:{:02}:{:02}] {}  ({})  heard \"{}\"",
             t / 3600,
             t / 60 % 60,
             t % 60,
             d.summary,
-            d.confidence,
+            match () {
+                _ if nothing => "nothing after all".to_string(),
+                _ if d.settled => format!("{:.2}", d.confidence),
+                _ => format!("{:.2}, may change", d.confidence),
+            },
             d.heard
         );
         for a in &d.alternatives {
@@ -127,7 +144,7 @@ pub fn plugin_test(
         }
     }
     if !json {
-        let _ = match found.len() {
+        let _ = match settled {
             0 => writeln!(out, "Nothing noticed."),
             1 => writeln!(out, "\n1 detection."),
             n => writeln!(out, "\n{n} detections."),
@@ -207,6 +224,19 @@ fn pieces(text: &str) -> Result<Vec<Piece>, String> {
         });
     }
     Ok(out)
+}
+
+/// The words of a piece, each with its share of the time.
+fn words(p: &Piece) -> Vec<Piece> {
+    let words: Vec<&str> = p.text.split_whitespace().collect();
+    let each = (p.end - p.start) / words.len().max(1) as f64;
+    let at = |i: usize| p.start + each * i as f64;
+    let word = |(i, w): (usize, &&str)| Piece {
+        text: w.to_string(),
+        start: at(i),
+        end: at(i + 1),
+    };
+    words.iter().enumerate().map(word).collect()
 }
 
 /// `[0:12:04] text`, or text alone.

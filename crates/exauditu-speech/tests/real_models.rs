@@ -60,12 +60,8 @@ fn real_engines_hear_words_and_references() {
         });
         for e in events {
             match e {
-                What::Settled(p) => hub.on_text(&Piece {
-                    text: p.text,
-                    start: p.start,
-                    end: p.end,
-                }),
-                What::Next(begun) => hub.on_next(&begun),
+                What::Settled(p) => hub.on_text(&piece(p)),
+                What::Next(begun) => hub.on_next(begun.map(piece).as_ref()),
                 What::ShortPause => hub.on_short_pause(),
                 What::Pause => hub.flush(),
                 _ => (),
@@ -73,9 +69,18 @@ fn real_engines_hear_words_and_references() {
         }
         hub.end_session();
         let found = found.lock().unwrap();
+        assert!(found.iter().any(|e| e.contains("\"settled\":false")));
         assert!(
             found.iter().any(|e| e.contains("\"kind\":\"explicit\"")),
             "{engine} found no reference"
         );
+    }
+}
+
+fn piece(p: exauditu_speech::live::Piece) -> Piece {
+    Piece {
+        text: p.text,
+        start: p.start,
+        end: p.end,
     }
 }

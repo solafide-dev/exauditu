@@ -4,7 +4,7 @@
 use crate::check::{check, with_common};
 use crate::event::{now, stamp, Sent};
 use crate::log::SessionLog;
-use crate::run::run;
+use crate::run::{detail, run};
 use crate::settings::read;
 use crate::{settings_file, *};
 use exauditu_plugin::confidence;
@@ -33,8 +33,8 @@ struct Inner {
     store: Store,
     data: Option<PathBuf>,
     lapse: Duration,
-    /// Locked before `state` when both are needed. No lock is held while an event is given
-    /// to the callback.
+    /// Locked before `state` when both are needed, and `out` after it. No lock is held while
+    /// an event is given to the callback.
     plugins: Mutex<Vec<Slot>>,
     state: Mutex<State>,
     /// Told when a detection begins to wait, and at the end.
@@ -67,14 +67,36 @@ struct State {
     waiting: VecDeque<Entry>,
     /// When, in seconds of sound, each action was last fired for each summary.
     fired: HashMap<(ActionId, String), f64>,
+    /// Detections that may still change, by plugin and the plugin's own number.
+    open: HashMap<(String, u64), Open>,
     detections: u64,
     waits: u64,
     over: bool,
 }
 
+/// A detection that may still change.
+struct Open {
+    /// The last report of it.
+    last: Sent,
+    /// What each action has done about it, by name.
+    acted: HashMap<String, Acted>,
+}
+
+#[derive(Clone)]
+enum Acted {
+    /// It fired, and this is the summary it was given.
+    Fired(String),
+    /// A person chose another reading for it, which stands.
+    Chosen,
+    /// Nobody wanted it, or nobody came.
+    LetGo,
+}
+
 struct Entry {
     waiting: Waiting,
-    sent: Sent,
+    /// Every report that has been shown, the newest last. A click means the one that was on
+    /// the screen.
+    shown: Vec<Sent>,
     actions: Vec<Action>,
     until: Instant,
 }
@@ -231,9 +253,10 @@ impl Hub {
         self.inner.ask_plugins(|p| p.on_text(piece));
     }
 
-    /// The next word has begun, but may still grow. A plugin may know by it that what came
-    /// before is complete.
-    pub fn on_next(&self, begun: &str) {
+    /// The next word as far as it has been heard, which may still grow, or None when nobody has
+    /// gone on yet. Call it after each `on_text`, and whenever the word changes. With it the
+    /// plugins report early; without it they report only what is settled.
+    pub fn on_next(&self, begun: Option<&Piece>) {
         self.inner.ask_plugins(|p| p.on_next(begun));
     }
 
@@ -258,7 +281,9 @@ impl Hub {
         for slot in lock(&self.inner.plugins).iter_mut() {
             slot.plugin.reset();
         }
-        lock(&self.inner.state).fired.clear();
+        let mut state = lock(&self.inner.state);
+        state.fired.clear();
+        state.open.clear();
     }
 
     // Waiting for a click
@@ -269,48 +294,90 @@ impl Hub {
         state.waiting.iter().map(|e| e.waiting.clone()).collect()
     }
 
-    /// Fire what is waiting, as it is or as one of its alternatives.
-    pub fn fire(&self, waiting_id: u64, alternative: Option<usize>) -> Result<(), String> {
-        let mut entry = {
+    /// Fire what is waiting, as it is or as one of its alternatives. `revision` is the one the
+    /// person saw, which may have changed since; None fires the newest.
+    pub fn fire(
+        &self,
+        waiting_id: u64,
+        revision: Option<u32>,
+        alternative: Option<usize>,
+    ) -> Result<(), String> {
+        let mut jobs = Vec::new();
+        {
             let mut state = lock(&self.inner.state);
             let i = state.find(waiting_id)?;
-            if alternative.is_some_and(|n| n >= state.waiting[i].sent.alternatives.len()) {
+            let shown = &state.waiting[i].shown;
+            let newest = shown.last().expect("one was shown").clone();
+            let mut sent = shown
+                .iter()
+                .find(|s| Some(s.revision) == revision)
+                .unwrap_or(&newest)
+                .clone();
+            if alternative.is_some_and(|n| n >= sent.alternatives.len()) {
                 return Err("there is no such alternative".into());
             }
-            let mut entry = state.waiting.remove(i).expect("just found");
+            let entry = state.waiting.remove(i).expect("just found");
             if let Some(n) = alternative {
-                entry.sent.pick(n);
+                sent.pick(n);
             }
-            for a in &entry.actions {
-                state.note(a, &entry.sent);
+            sent.at = now();
+            for a in entry.actions {
+                state.note(&a, &sent);
+                let mut last = &sent;
+                jobs.push((a.clone(), sent.clone()));
+                // It changed in the moment before the click.
+                if alternative.is_none() && a.corrections && newest.summary != sent.summary {
+                    state.note(&a, &newest);
+                    last = &newest;
+                    let update = Update::Correction;
+                    jobs.push((
+                        a.clone(),
+                        Sent {
+                            update,
+                            ..newest.clone()
+                        },
+                    ));
+                }
+                let acted = match alternative {
+                    Some(_) => Acted::Chosen,
+                    None => Acted::Fired(last.summary.clone()),
+                };
+                state.acted(&entry.waiting, &a.name, acted);
             }
-            entry
-        };
-        entry.sent.at = now();
-        self.inner.ended(&entry.waiting, Ended::Fired, alternative);
-        for action in entry.actions {
-            self.inner.submit(action, entry.sent.clone());
+            self.inner
+                .queue(ended(&entry.waiting, Ended::Fired, alternative));
+        }
+        self.inner.give_out();
+        for (action, sent) in jobs {
+            self.inner.submit(action, sent);
         }
         Ok(())
     }
 
     /// Let go of what is waiting.
     pub fn dismiss(&self, waiting_id: u64) -> Result<(), String> {
-        let entry = {
+        {
             let mut state = lock(&self.inner.state);
             let i = state.find(waiting_id)?;
-            state.waiting.remove(i).expect("just found")
-        };
-        self.inner.ended(&entry.waiting, Ended::Dismissed, None);
+            let entry = state.waiting.remove(i).expect("just found");
+            state.let_go(&entry);
+            self.inner
+                .queue(ended(&entry.waiting, Ended::Dismissed, None));
+        }
+        self.inner.give_out();
         Ok(())
     }
 
     /// Lapse everything that waits, now: nobody is left to click.
     pub fn lapse_all(&self) {
-        let all = std::mem::take(&mut lock(&self.inner.state).waiting);
-        for entry in all {
-            self.inner.ended(&entry.waiting, Ended::Lapsed, None);
+        {
+            let mut state = lock(&self.inner.state);
+            for entry in std::mem::take(&mut state.waiting) {
+                state.let_go(&entry);
+                self.inner.queue(ended(&entry.waiting, Ended::Lapsed, None));
+            }
         }
+        self.inner.give_out();
     }
 
     // Tests of actions
@@ -354,6 +421,9 @@ impl Hub {
             at: now(),
             test: true,
             id: None,
+            revision: 1,
+            update: Update::New,
+            settled: true,
             plugin: plugin.into(),
             kind: example.kind.clone(),
             summary: example.summary.clone(),
@@ -408,6 +478,9 @@ impl Hub {
                     s.plugin.reset();
                 }
             }
+        }
+        if !on {
+            self.inner.let_go_of(plugin);
         }
         Ok(())
     }
@@ -473,8 +546,11 @@ impl Hub {
         let until = Instant::now() + limit;
         let mut lanes = lock(&self.inner.lanes);
         loop {
-            if lanes.is_empty() && !lock(&self.inner.out).busy {
-                return true;
+            if lanes.is_empty() {
+                let out = lock(&self.inner.out);
+                if !out.busy && out.queue.is_empty() {
+                    return true;
+                }
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -518,6 +594,59 @@ impl State {
             .ok_or_else(|| "it is no longer waiting".into())
     }
 
+    /// Have a report wait for a click, for these actions: in place of the last report of the
+    /// same detection, if that is waiting. The answer is the event that tells of it.
+    fn wait(&mut self, sent: Sent, actions: Vec<Action>, lapse: Duration) -> Option<What> {
+        let same = |e: &Entry| Some(e.waiting.detection) == sent.id;
+        let known = self.waiting.iter().position(same);
+        if actions.is_empty() {
+            let over = self.waiting.remove(known?)?;
+            return Some(ended(&over.waiting, Ended::Withdrawn, None));
+        }
+        let (id, lapses_at) = match known {
+            Some(i) => {
+                let w = &self.waiting[i].waiting;
+                (w.id, w.lapses_at.clone())
+            }
+            None => {
+                self.waits += 1;
+                (self.waits, stamp(chrono::Local::now() + lapse))
+            }
+        };
+        let waiting = Waiting {
+            id,
+            detection: sent.id.unwrap_or_default(),
+            revision: sent.revision,
+            settled: sent.settled,
+            plugin: sent.plugin.clone(),
+            summary: sent.summary.clone(),
+            confidence: sent.confidence,
+            heard: sent.heard.clone(),
+            alternatives: sent
+                .alternatives
+                .iter()
+                .map(|a| a.summary.clone())
+                .collect(),
+            actions: actions.iter().map(|a| a.name.clone()).collect(),
+            lapses_at,
+        };
+        match known {
+            Some(i) => {
+                let e = &mut self.waiting[i];
+                e.waiting = waiting.clone();
+                e.shown.push(sent);
+                e.actions = actions;
+            }
+            None => self.waiting.push_back(Entry {
+                waiting: waiting.clone(),
+                shown: vec![sent],
+                actions,
+                until: Instant::now() + lapse,
+            }),
+        }
+        Some(What::Waiting(waiting))
+    }
+
     fn on(&self, plugin: &str) -> bool {
         self.settings.plugins.get(plugin).is_none_or(|p| p.enabled)
     }
@@ -528,42 +657,86 @@ impl State {
         self.fired.insert((id, sent.summary.clone()), sent.end);
     }
 
-    /// What an action does about a detection, and if nothing, why.
-    fn decide(&self, a: &Action, sent: &Sent) -> Result<Does, String> {
+    /// Remember what an action has done, while the detection may still change.
+    fn acted(&mut self, w: &Waiting, action: &str, acted: Acted) {
+        let open = self.open.values_mut();
+        if let Some(open) = open.into_iter().find(|o| o.last.id == Some(w.detection)) {
+            open.acted.insert(action.into(), acted);
+        }
+    }
+
+    fn let_go(&mut self, entry: &Entry) {
+        for a in &entry.actions {
+            self.acted(&entry.waiting, &a.name, Acted::LetGo);
+        }
+    }
+
+    /// What an action does about a report, and if nothing, why. `acted` is what it did about
+    /// an earlier report of the same detection.
+    fn decide(&self, a: &Action, sent: &Sent, acted: Option<&Acted>) -> (Does, Option<String>) {
         let id = (sent.plugin.clone(), a.name.clone());
+        let nothing = |why: &str| (Does::Nothing, Some(why.to_string()));
         if self.broken.contains(&id) {
-            return Err("it has a mistake in its settings".into());
+            return nothing("it has a mistake in its settings");
         }
-        for (name, wanted) in a.only.iter() {
-            let is = sent.fields.get(name);
-            let matches = is.is_some_and(|v| {
-                v == wanted || v.to_string().to_lowercase() == wanted.to_string().to_lowercase()
+        let not_for = a.only.iter().find_map(|(name, wanted)| {
+            let matches = detail(sent, name).is_some_and(|v| {
+                v == *wanted || v.to_string().to_lowercase() == wanted.to_string().to_lowercase()
             });
-            if !matches {
-                return Err(format!("only when {name} is {wanted}"));
+            (!matches).then(|| format!("only when {name} is {wanted}"))
+        });
+        let unsure = (a.fire == Fire::Above && sent.confidence < a.confidence)
+            .then(|| format!("less sure than {}", a.confidence));
+        match acted {
+            Some(Acted::Fired(summary)) => {
+                if *summary == sent.summary {
+                    return (Does::Fired, None);
+                }
+                if !a.corrections {
+                    return (Does::Fired, Some("its corrections are off".into()));
+                }
+                // What it was given is known to be wrong. Once this is settled there is
+                // nothing better to wait for.
+                return match not_for.or(unsure.filter(|_| !sent.settled)) {
+                    Some(why) => (Does::Fired, Some(why)),
+                    None => (Does::Correct, None),
+                };
             }
+            Some(Acted::Chosen) => return (Does::Fired, None),
+            Some(Acted::LetGo) => return nothing("it was let go"),
+            None => {}
         }
-        if a.fire == Fire::Above && sent.confidence < a.confidence {
-            return Err(format!("less sure than {}", a.confidence));
+        if let Some(why) = not_for.or(unsure) {
+            return (Does::Nothing, Some(why));
         }
         if let Some(last) = self.fired.get(&(id, sent.summary.clone())) {
             if sent.start >= *last && sent.start - last < a.quiet || sent.end == *last {
-                return Err("just fired for the same".into());
+                return nothing("just fired for the same");
             }
         }
         if a.fire == Fire::Ask {
             let again = self.waiting.iter().any(|e| {
-                e.waiting.plugin == sent.plugin
+                Some(e.waiting.detection) != sent.id
+                    && e.waiting.plugin == sent.plugin
                     && e.waiting.summary == sent.summary
                     && e.waiting.actions.contains(&a.name)
             });
             if again {
-                return Err("already waiting for a click".into());
+                return nothing("already waiting for a click");
             }
-            return Ok(Does::Wait);
+            return (Does::Wait, None);
         }
-        Ok(Does::Fire)
+        (Does::Fire, None)
     }
+}
+
+fn ended(w: &Waiting, how: Ended, alternative: Option<usize>) -> What {
+    What::WaitingEnded(WaitingEnded {
+        id: w.id,
+        detection: w.detection,
+        how,
+        alternative,
+    })
 }
 
 /// Run an action now, on this thread.
@@ -580,6 +753,8 @@ fn perform(action: &Action, sent: &Sent) -> ActionResult {
     };
     ActionResult {
         detection: sent.id,
+        revision: sent.revision,
+        update: sent.update,
         plugin: sent.plugin.clone(),
         action: action.name.clone(),
         kind: action.kind,
@@ -606,6 +781,13 @@ impl Inner {
     /// Give an event to the log and the callback. If the callback is busy, on this thread
     /// or another, it gets this one next; so events arrive one at a time and in order.
     fn emit(&self, what: What) {
+        self.queue(what);
+        self.give_out();
+    }
+
+    /// The first half of that, which may be done with `state` locked: then the events are in
+    /// the order in which things happened. [`Inner::give_out`] must follow, with no lock held.
+    fn queue(&self, what: What) {
         let event = Event::now(what);
         let mut out = lock(&self.out);
         let failed = match out.log.as_mut().map(|l| l.event(&event)) {
@@ -616,6 +798,10 @@ impl Inner {
         if let Some(e) = failed {
             self.log_failed(&mut out, &e);
         }
+    }
+
+    fn give_out(&self) {
+        let mut out = lock(&self.out);
         if out.busy {
             return;
         }
@@ -687,10 +873,31 @@ impl Inner {
             }
         }
         for p in problems {
+            let plugin = p.plugin.clone();
             self.emit(What::Problem(p));
+            self.let_go_of(&plugin);
         }
         for (info, d) in found {
             self.detected(&info, d);
+        }
+    }
+
+    /// A plugin no longer follows what it reported: none of it will be settled.
+    fn let_go_of(self: &Arc<Self>, plugin: &str) {
+        let open: Vec<(u64, Sent)> = {
+            let state = lock(&self.state);
+            let its = state.open.iter().filter(|((name, _), _)| name == plugin);
+            its.map(|((_, number), o)| (*number, o.last.clone()))
+                .collect()
+        };
+        for (number, last) in open {
+            let gone = Sent {
+                at: now(),
+                settled: true,
+                confidence: 0.0,
+                ..last
+            };
+            self.reported(number, gone);
         }
     }
 
@@ -702,10 +909,14 @@ impl Inner {
                 .unwrap_or_default(),
             fields,
         };
-        let mut sent = Sent {
+        let sent = Sent {
             at: now(),
             test: false,
             id: None,
+            revision: 1,
+            update: Update::New,
+            // Without a number, nothing more could be said of it.
+            settled: d.settled || d.id == 0,
             plugin: info.name.clone(),
             kind: d.kind,
             summary: d.summary,
@@ -716,24 +927,54 @@ impl Inner {
             fields: d.fields,
             alternatives: d.alternatives.into_iter().map(reading).collect(),
         };
+        self.reported(d.id, sent);
+    }
+
+    /// A report of a detection: the first, or a later one under the plugin's same `number`.
+    fn reported(self: &Arc<Self>, number: u64, mut sent: Sent) {
+        let key = (sent.plugin.clone(), number);
         let mut fire = Vec::new();
-        let mut ask = Vec::new();
         let mut decisions = Vec::new();
-        let (id, waiting) = {
+        {
             let mut state = lock(&self.state);
-            state.detections += 1;
-            let id = state.detections;
-            sent.id = Some(id);
+            let open = state.open.remove(&key);
+            let withdrawn = number != 0 && sent.settled && sent.confidence == 0.0;
+            if open.is_none() && withdrawn {
+                // Nobody had heard of it.
+                return;
+            }
+            let mut acted = HashMap::new();
+            let mut update = Update::New;
+            if let Some(open) = open {
+                sent.id = open.last.id;
+                sent.revision = open.last.revision + 1;
+                update = match () {
+                    _ if withdrawn => Update::Withdrawn,
+                    _ if open.last.summary != sent.summary => Update::Correction,
+                    _ => Update::Confidence,
+                };
+                acted = open.acted;
+            } else {
+                state.detections += 1;
+                sent.id = Some(state.detections);
+            }
             let actions = state
                 .settings
                 .plugins
-                .get(&info.name)
+                .get(&sent.plugin)
                 .map(|p| p.actions.clone())
                 .unwrap_or_default();
+            let mut ask = Vec::new();
             for a in actions {
-                let (does, why) = match state.decide(&a, &sent) {
-                    Ok(does) => (does, None),
-                    Err(why) => (Does::Nothing, Some(why)),
+                let before = acted.get(&a.name);
+                sent.update = match before {
+                    Some(_) => Update::Correction,
+                    None => Update::New,
+                };
+                let (does, why) = match (withdrawn, before) {
+                    (true, Some(Acted::Fired(_) | Acted::Chosen)) => (Does::Fired, None),
+                    (true, _) => (Does::Nothing, Some("it was nothing after all".into())),
+                    _ => state.decide(&a, &sent, before),
                 };
                 decisions.push(Decision {
                     action: a.name.clone(),
@@ -741,72 +982,47 @@ impl Inner {
                     why,
                 });
                 match does {
-                    Does::Fire => {
+                    Does::Fire | Does::Correct => {
                         state.note(&a, &sent);
-                        fire.push(a);
+                        acted.insert(a.name.clone(), Acted::Fired(sent.summary.clone()));
+                        fire.push((a, sent.clone()));
                     }
                     Does::Wait => ask.push(a),
-                    Does::Nothing => {}
+                    Does::Fired | Does::Nothing => {}
                 }
             }
-            let waiting = (!ask.is_empty()).then(|| {
-                state.waits += 1;
-                Waiting {
-                    id: state.waits,
-                    detection: id,
-                    plugin: sent.plugin.clone(),
-                    summary: sent.summary.clone(),
-                    confidence: sent.confidence,
-                    heard: sent.heard.clone(),
-                    alternatives: sent
-                        .alternatives
-                        .iter()
-                        .map(|a| a.summary.clone())
-                        .collect(),
-                    actions: ask.iter().map(|a| a.name.clone()).collect(),
-                    lapses_at: stamp(chrono::Local::now() + self.lapse),
-                }
-            });
-            (id, waiting)
-        };
-        let s = sent.clone();
-        self.emit(What::Detection(Found {
-            id,
-            plugin: s.plugin,
-            kind: s.kind,
-            summary: s.summary,
-            confidence: s.confidence,
-            heard: s.heard,
-            start: s.start,
-            end: s.end,
-            fields: s.fields,
-            alternatives: s.alternatives,
-            no_action: decisions.iter().all(|d| d.does == Does::Nothing),
-            actions: decisions,
-        }));
-        if let Some(waiting) = waiting {
-            // It can be fired from the moment it is announced.
-            lock(&self.state).waiting.push_back(Entry {
-                waiting: waiting.clone(),
-                sent: sent.clone(),
-                actions: ask,
-                until: Instant::now() + self.lapse,
-            });
-            self.waiting_changed.notify_all();
-            self.emit(What::Waiting(waiting));
+            sent.update = Update::New;
+            if !sent.settled {
+                let last = sent.clone();
+                state.open.insert(key, Open { last, acted });
+            }
+            let s = sent.clone();
+            self.queue(What::Detection(Found {
+                id: s.id.unwrap_or_default(),
+                revision: s.revision,
+                update,
+                settled: s.settled,
+                plugin: s.plugin,
+                kind: s.kind,
+                summary: s.summary,
+                confidence: s.confidence,
+                heard: s.heard,
+                start: s.start,
+                end: s.end,
+                fields: s.fields,
+                alternatives: s.alternatives,
+                no_action: decisions.iter().all(|d| d.does == Does::Nothing),
+                actions: decisions,
+            }));
+            if let Some(event) = state.wait(sent, ask, self.lapse) {
+                self.queue(event);
+            }
         }
-        for a in fire {
-            self.submit(a, sent.clone());
+        self.waiting_changed.notify_all();
+        self.give_out();
+        for (a, sent) in fire {
+            self.submit(a, sent);
         }
-    }
-
-    fn ended(&self, w: &Waiting, how: Ended, alternative: Option<usize>) {
-        self.emit(What::WaitingEnded(WaitingEnded {
-            id: w.id,
-            detection: w.detection,
-            how,
-            alternative,
-        }));
     }
 
     /// Lapse what has waited too long, until the hub is gone.
@@ -831,8 +1047,10 @@ impl Inner {
                 continue;
             }
             let entry = state.waiting.pop_front().expect("just seen");
+            state.let_go(&entry);
+            self.queue(ended(&entry.waiting, Ended::Lapsed, None));
             drop(state);
-            self.ended(&entry.waiting, Ended::Lapsed, None);
+            self.give_out();
             state = lock(&self.state);
         }
     }
@@ -845,6 +1063,8 @@ impl Inner {
         let refuse = |action: &Action, sent: &Sent, why: &str| {
             self.emit(What::Action(ActionResult {
                 detection: sent.id,
+                revision: sent.revision,
+                update: sent.update,
                 plugin: sent.plugin.clone(),
                 action: action.name.clone(),
                 kind: action.kind,

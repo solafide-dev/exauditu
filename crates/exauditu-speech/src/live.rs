@@ -37,9 +37,10 @@ pub enum What {
     /// Words that will not change, each given once and in order. For whatever acts on what
     /// is said; to show it, [`What::Partial`] and [`What::Final`] are enough.
     Settled(Piece),
-    /// The word being spoken now, as far as it has been heard. It may still grow, "six" into
-    /// "sixteen", and is given in [`What::Settled`] when it is whole.
-    Next(String),
+    /// The word being spoken now, as far as it has been heard, or None when nobody has gone on
+    /// yet. It may still grow, "six" into "sixteen", and is given in [`What::Settled`] when it
+    /// is whole. Given after each [`What::Settled`], and whenever the word changes.
+    Next(Option<Piece>),
     /// The speaker has paused for a moment: enough for what is plainly complete.
     ShortPause,
     /// The speaker has paused, so what was said last is complete. Given once for each pause.
@@ -394,7 +395,7 @@ struct Follower {
     /// The short pause after it has been told.
     short_told: bool,
     /// The word being spoken, which has not been given. It is no pause while there is one.
-    open: Option<String>,
+    open: Option<Piece>,
 }
 
 impl Follower {
@@ -419,20 +420,25 @@ impl Follower {
             end: last.end,
         });
         self.given = self.given.max(settled);
-        let open = phrase.words.get(settled).map(|w| w.text.clone());
+        let open = phrase.words.get(settled).map(|w| Piece {
+            text: w.text.clone(),
+            start: w.start,
+            end: w.end,
+        });
         let spoken = spoken(phrase, settled);
         let mut out = vec![if over {
             What::Final(spoken)
         } else {
             What::Partial(spoken)
         }];
+        let changed = piece.is_some() || open != self.open;
         if let Some(piece) = piece {
             self.last = Some((piece.end, Instant::now()));
             self.short_told = false;
             out.push(What::Settled(piece));
         }
-        if open != self.open {
-            out.extend(open.clone().map(What::Next));
+        if changed {
+            out.push(What::Next(open.clone()));
             self.open = open;
         }
         out
@@ -508,7 +514,7 @@ mod tests {
     fn each_word_is_given_once_and_only_when_settled() {
         let mut f = Follower::default();
         let got = f.update(Update::Partial(line(0, 0.0, "turn to", 0)));
-        assert!(matches!(&got[..], [What::Partial(_), What::Next(w)] if w == "turn"));
+        assert!(matches!(&got[..], [What::Partial(_), What::Next(Some(w))] if w.text == "turn"));
         let got = f.update(Update::Partial(line(0, 0.0, "turn to John three", 2)));
         assert_eq!(settled(&got), Some(("turn to", 0.0, 0.7)));
         let got = f.update(Update::Partial(line(0, 0.0, "turn to John three", 2)));
@@ -531,7 +537,7 @@ mod tests {
         let mut p = line(0, 0.0, "John three six", 2);
         p.words[2] = word("six", 3.0);
         let got = f.update(Update::Partial(p.clone()));
-        assert!(matches!(&got[..], [What::Partial(_), What::Next(w)] if w == "six"));
+        assert!(matches!(&got[..], [What::Partial(_), What::Next(Some(w))] if w.text == "six"));
         assert!(f.paused(3.4).is_none());
         // The same again says nothing new.
         assert_eq!(f.update(Update::Partial(p.clone())).len(), 1);

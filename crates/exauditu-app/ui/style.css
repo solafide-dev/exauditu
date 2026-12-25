@@ -98,8 +98,11 @@ section.pane > * { max-width: 728px; }
 .t p { margin: 0 0 8px; }
 .t { max-height: calc(100vh - 100px); overflow-y: auto; }
 .early { border-bottom: 1px dashed var(--muted-fg); }
-/* Its place is kept when it is empty, so that nothing jumps. */
-.hearing { min-height: 20px; margin-bottom: 8px; font-size: 13px; }
+/* How sure a detection is, growing as more words are heard. */
+.item.open { border-style: dashed; }
+.sure { height: 3px; border-radius: 2px; background: var(--soft); overflow: hidden; margin-top: 6px; }
+.sure i { display: block; height: 100%; background: var(--muted-fg); }
+.sure i.settled { background: var(--ok); }
 .hl { background: var(--mark); border-radius: 3px; padding: 0 2px; }
 main .cols { min-height: calc(100vh - 95px); }
 .live-side { max-height: calc(100vh - 100px); overflow-y: auto; }

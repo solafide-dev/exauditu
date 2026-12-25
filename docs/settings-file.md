@@ -193,8 +193,9 @@ One section for each action, named after its plugin: `[[plugins.bible.actions]]`
 | --- | --- | --- |
 | `name` | Your name for it. No two actions of a plugin may have the same. | it must be given |
 | `type` | `"webhook"`, `"api"` or `"command"` | `"webhook"` |
-| `fire` | `"auto"`: always. `"above"`: when the plugin is at least as sure as `confidence`. `"ask"`: it waits in the window for a click, for a minute. | `"above"` |
+| `fire` | `"auto"`: at the first report. `"above"`: as soon as the plugin is as sure as `confidence`. `"ask"`: it waits in the window for a click, for a minute. | `"above"` |
 | `confidence` | How sure the plugin must be for `"above"`, from 0 to 1 | `0.85` |
+| `corrections` | If what it fired for turns out to be something else, `true` fires it again with that, marked as a correction. `false`: it fires once. | `true` |
 | `only` | Fire only when details have these values: `{ kind = "explicit" }`. With more than one, all must match. | any |
 | `quiet` | Seconds before the same detection fires this action again | `5` |
 | `time_limit` | Seconds it may take. After that it is stopped, and logged as failed. | `10` |

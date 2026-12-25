@@ -1,6 +1,6 @@
 //! Writing events out: for a person, or as JSON for a program.
 
-use exauditu_core::{Does, Event as Noticed, What as Thing};
+use exauditu_core::{Does, Event as Noticed, Update, What as Thing};
 use exauditu_speech::engine::join;
 use exauditu_speech::live::{Event, Spoken, What};
 use std::io::{Error, Result, Stdout, Write};
@@ -126,16 +126,26 @@ impl<W: Write> Show<W> {
         match &event.what {
             Thing::Detection(d) => {
                 self.end_line()?;
-                write!(self.out, "    >> {}", d.summary)?;
+                write!(self.out, "    >> #{} {}", d.id, d.summary)?;
                 for a in &d.alternatives {
                     write!(self.out, ", or {}", a.summary)?;
                 }
-                writeln!(self.out)?;
-                for a in d.actions.iter().filter(|a| a.does == Does::Nothing) {
+                match d.update {
+                    Update::Withdrawn => writeln!(self.out, ": nothing after all")?,
+                    _ if d.settled => writeln!(self.out, " ({:.2})", d.confidence)?,
+                    _ => writeln!(self.out, " ({:.2}, may change)", d.confidence)?,
+                }
+                // Until it is settled, an action may still fire.
+                let not = |a: &&exauditu_core::Decision| {
+                    a.does == Does::Nothing && d.settled && d.update != Update::Withdrawn
+                };
+                for a in d.actions.iter().filter(not) {
                     let why = a.why.as_deref().unwrap_or_default();
                     writeln!(self.out, "       {}: not fired, {why}", a.action)?;
                 }
             }
+            // Said once, when it is settled.
+            Thing::Waiting(w) if !w.settled => (),
             Thing::Waiting(w) => {
                 self.end_line()?;
                 let actions = w.actions.join(", ");
@@ -146,11 +156,18 @@ impl<W: Write> Show<W> {
             }
             Thing::Action(r) => {
                 self.end_line()?;
-                let how = if r.ok { "fired" } else { "FAILED" };
+                let how = match (r.ok, r.update) {
+                    (false, _) => "FAILED",
+                    (true, Update::Correction) => "corrected",
+                    (true, _) => "fired",
+                };
                 writeln!(
                     self.out,
-                    "       {}: {how} for {}, {}",
-                    r.action, r.summary, r.result
+                    "       {}: {how} for #{} {}, {}",
+                    r.action,
+                    r.detection.unwrap_or_default(),
+                    r.summary,
+                    r.result
                 )?;
             }
             Thing::Problem(p) => {
@@ -303,13 +320,13 @@ mod tests {
     fn what_was_noticed_and_done() {
         let got = heard(false);
         let mut lines = got.lines();
-        assert_eq!(lines.next(), Some("    >> Mark 11:11"));
+        assert_eq!(lines.next(), Some("    >> #1 Mark 11:11 (1.00)"));
         assert_eq!(
             lines.next(),
             Some("       Never: not fired, only when book is Jude")
         );
         assert!(got.contains("       Ask first: not fired, because it waits for a click"));
-        assert!(got.contains("       Broken: FAILED for Mark 11:11, "));
+        assert!(got.contains("       Broken: FAILED for #1 Mark 11:11, "));
         assert_eq!(got.lines().count(), 4);
 
         let types: Vec<String> = heard(true)
@@ -321,6 +338,30 @@ mod tests {
             types.contains(&"\"waiting_ended\"".into()) && types.contains(&"\"action\"".into())
         );
         assert_eq!(types.len(), 4);
+    }
+
+    #[test]
+    fn a_detection_that_grows_surer_is_shown_as_it_does() {
+        let show = Arc::new(Mutex::new(Show::to(Vec::new(), false)));
+        let to = show.clone();
+        let hub = exauditu_core::Hub::new(Default::default(), move |e| {
+            to.lock().unwrap().noticed(e).unwrap()
+        });
+        for (i, w) in ["John", "three", "sixteen"].iter().enumerate() {
+            let word = exauditu_core::Piece {
+                text: w.to_string(),
+                start: i as f64,
+                end: i as f64 + 0.5,
+            };
+            hub.on_next(Some(&word));
+            hub.on_text(&word);
+        }
+        hub.flush();
+        let out = String::from_utf8(show.lock().unwrap().out.clone()).unwrap();
+        assert_eq!(
+            out,
+            "    >> #1 John 3 (0.43, may change)\n    >> #1 John 3:16 (0.92, may change)\n    >> #1 John 3:16 (1.00)\n"
+        );
     }
 
     #[test]

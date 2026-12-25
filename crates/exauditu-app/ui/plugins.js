@@ -24,9 +24,9 @@ function list(app, all) {
 }
 
 function firing(a) {
-  const when = { auto: "fires by itself", above: `fires above ${a.confidence.toFixed(2)}`, ask: "waits for a click" }[a.fire];
+  const when = { auto: "fires by itself", above: `fires from ${a.confidence.toFixed(2)}`, ask: "waits for a click" }[a.fire];
   const only = Object.entries(a.only || {}).map(([k, v]) => `${k} is ${v}`);
-  return [when, only.length && `only when ${only.join(" and ")}`].filter(Boolean).join(", ");
+  return [when, a.corrections === false && "sends no corrections", only.length && `only when ${only.join(" and ")}`].filter(Boolean).join(", ");
 }
 
 function card(app, p) {
@@ -104,7 +104,7 @@ function many(app, o, value, set, hint) {
 
 // A new action, as `Action::default()` in the core.
 const BLANK = { name: "", type: "webhook", url: "", secret: "", secret_header: "X-ExAuditu-Secret", method: "POST", headers: {}, body: "",
-  program: "", args: [], folder: "", fire: "above", confidence: 0.85, only: {}, quiet: 5, time_limit: 10 };
+  program: "", args: [], folder: "", fire: "above", confidence: 0.85, corrections: true, only: {}, quiet: 5, time_limit: 10 };
 
 /** Add an action (`kept` is null), or change one. */
 function editor(app, plugin, kept) {
@@ -130,7 +130,7 @@ function editor(app, plugin, kept) {
     if (a.type === "command" ? !a.program.trim() : !a.url.trim()) throw new Error(a.type === "command" ? "Choose the program to run." : "Give the address to send to.");
     // Only what this type uses, so nothing hidden is kept.
     const uses = { webhook: ["url", "secret", "secret_header"], api: ["url", "method", "body"], command: ["program", "args", "folder"] }[a.type];
-    const out = Object.fromEntries(["type", "fire", "confidence", "quiet", "time_limit", ...uses].map((k) => [k, a[k]]));
+    const out = Object.fromEntries(["type", "fire", "confidence", "corrections", "quiet", "time_limit", ...uses].map((k) => [k, a[k]]));
     if (a.type === "api") out.headers = Object.fromEntries(headerLines(headers));
     out.only = Object.fromEntries(only.filter(([k, v]) => k && v.trim()).map(([k, v]) => [k, typed(field(k)?.kind, v.trim())]));
     return { ...out, name: a.name.trim() };
@@ -187,8 +187,10 @@ function editor(app, plugin, kept) {
           onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); insert(f.name); } } }, `{{${f.name}}}`))),
         "Click one to put it in."),
       row("When to fire", segments("When to fire", [["auto", "Automatically"], ["above", ["Only above ", a.fire === "above" ? "" : a.confidence.toFixed(2)]], ["ask", "Wait for a click"]], a.fire, (f) => { a.fire = f; draw(); }),
-        { auto: "Every time, however sure the plugin is.", above: "When the plugin is at least this sure. 1 is certain.", ask: "It waits at the top of Live for a minute, for you to press Fire." }[a.fire]),
+        { auto: "At once, however sure the plugin is.", above: "As soon as the plugin is this sure. Lower is sooner, and more often has to be corrected. 1 waits until it is certain.", ask: "It waits at the top of Live for a minute, for you to press Fire." }[a.fire]),
       a.fire === "above" && row("How sure", number("confidence", "How sure", 0, 1, 0.05)),
+      [h("span"), tick("Send corrections", a.corrections, (on) => { a.corrections = on; },
+        "If what it fired for turns out to be something else, such as John 3:16 and not John 3, it fires again with that.")],
       row("Only when", h("div", { class: "stack" }, only.map((pair, i) => h("div", { class: "line" },
         select("Detail", names, pair[0], (v) => { pair[0] = v; if (!v) { only.splice(i, 1); } draw(); }),
         pair[0] && ["is", h("input", { class: "in", value: pair[1], placeholder: String(field(pair[0])?.example ?? ""), "aria-label": "Its value", oninput: (e) => { pair[1] = e.target.value; } })],

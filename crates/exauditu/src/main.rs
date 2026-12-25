@@ -267,6 +267,15 @@ fn hub() -> Result<Hub> {
     Hub::open(file, None, |_| {}).map_err(anyhow::Error::msg)
 }
 
+/// Words from the engine, for the plugins.
+fn piece(p: &live::Piece) -> Piece {
+    Piece {
+        text: p.text.clone(),
+        start: p.start,
+        end: p.end,
+    }
+}
+
 /// How long to wait, once listening is over, for actions that are still running.
 const LAST_ACTIONS: Duration = Duration::from_secs(60);
 
@@ -345,12 +354,8 @@ fn listen(args: Listen) -> Result<()> {
                 }
                 fault |= n.code == NoticeCode::SourceFailed;
             }
-            What::Settled(p) => hub.on_text(&Piece {
-                text: p.text.clone(),
-                start: p.start,
-                end: p.end,
-            }),
-            What::Next(begun) => hub.on_next(begun),
+            What::Settled(p) => hub.on_text(&piece(p)),
+            What::Next(begun) => hub.on_next(begun.as_ref().map(piece).as_ref()),
             What::ShortPause => hub.on_short_pause(),
             What::Pause => hub.flush(),
             // Told when the last action is over too.

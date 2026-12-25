@@ -105,6 +105,9 @@ only = { trigger = "hymn" }
 | `{{plugin}}` | text | The name of the plugin | `phrases` |
 | `{{summary}}` | text | The detection in a few words, as the log shows it | `hymn` |
 | `{{confidence}}` | number | How sure the plugin is, from 0 to 1 | `1` |
+| `{{settled}}` | true or false | `true` when this will not change any more, `false` while more words may still change it | `true` |
+| `{{update}}` | text | `new` the first time the action fires for something, `correction` when it fires again because that was something else | `new` |
+| `{{revision}}` | number | Which report of the detection this is, counted from 1. A later one is newer. | `1` |
 
 <!-- end of table -->
 

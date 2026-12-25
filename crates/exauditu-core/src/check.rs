@@ -19,6 +19,21 @@ pub(crate) fn common_fields() -> Vec<FieldInfo> {
             "John three, sixteen to eighteen",
         ),
         FieldInfo::new("confidence", "How sure the plugin is, from 0 to 1", 0.97),
+        FieldInfo::new(
+            "settled",
+            "`true` when this will not change any more, `false` while more words may still change it",
+            true,
+        ),
+        FieldInfo::new(
+            "update",
+            "`new` the first time the action fires for something, `correction` when it fires again because that was something else",
+            "new",
+        ),
+        FieldInfo::new(
+            "revision",
+            "Which report of the detection this is, counted from 1. A later one is newer.",
+            1u32,
+        ),
     ]
 }
 
@@ -30,7 +45,8 @@ pub(crate) fn with_common(mut info: PluginInfo) -> PluginInfo {
                 "plugin" => info.name.clone().into(),
                 "summary" => info.example.summary.clone().into(),
                 "heard" => info.example.heard.clone().into(),
-                _ => Value::from(info.example.confidence),
+                "confidence" => Value::from(info.example.confidence),
+                _ => f.example.clone(),
             };
             info.fields.push(FieldInfo { example, ..f });
         }

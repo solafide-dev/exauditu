@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 const SOON: Duration = Duration::from_secs(20);
 
-/// A plugin that notices whatever it is told to: "summary@confidence@alternative".
+/// A plugin that notices whatever it is told to: "summary@confidence@alternative". With a
+/// number before it, "7:summary@...", it is an early report of that detection, and with an
+/// "!", "7!summary@...", the last one.
 struct Echo;
 
 impl Plugin for Echo {
@@ -40,7 +42,17 @@ impl Plugin for Echo {
         let mut parts = p.text.split('@');
         let word = parts.next().unwrap();
         let sure = parts.next().map_or(0.9, |c| c.parse().unwrap());
-        vec![detection(word, sure, parts.next(), p.start)]
+        let (id, settled, word) = match word.split_once([':', '!']) {
+            Some((n, w)) if n.parse::<u64>().is_ok() => {
+                (n.parse().unwrap(), !word.starts_with(&format!("{n}:")), w)
+            }
+            _ => (0, true, word),
+        };
+        vec![Detection {
+            id,
+            settled,
+            ..detection(word, sure, parts.next(), p.start)
+        }]
     }
     fn flush(&mut self) -> Vec<Detection> {
         Vec::new()
@@ -59,6 +71,7 @@ fn detection(word: &str, confidence: f32, other: Option<&str>, at: f64) -> Detec
         end: at + 1.0,
         fields: fields(word),
         alternatives: other.map(fields).into_iter().collect(),
+        ..Detection::default()
     }
 }
 
@@ -102,6 +115,14 @@ impl Rig {
     }
     fn next(&self) -> What {
         self.events.recv_timeout(SOON).expect("an event").what
+    }
+    fn next_detection(&self) -> What {
+        loop {
+            let e = self.next();
+            if matches!(e, What::Detection(_)) {
+                return e;
+            }
+        }
     }
     fn result(&self) -> ActionResult {
         loop {
@@ -204,7 +225,8 @@ fn a_webhook_is_given_the_whole_detection() {
     assert!(b["at"].take().is_string());
     assert_eq!(
         b,
-        json!({"at": null, "test": false, "id": 1, "plugin": "echo", "kind": "echo",
+        json!({"at": null, "test": false, "id": 1, "revision": 1, "update": "new",
+            "settled": true, "plugin": "echo", "kind": "echo",
             "summary": NASTY, "confidence": 0.9, "heard": NASTY, "start": 4.0, "end": 5.0,
             "fields": {"word": NASTY, "number": 7},
             "alternatives": [{"summary": "other", "fields": {"word": "other", "number": 7}}]})
@@ -385,6 +407,141 @@ fn when_an_action_fires() {
     assert!(d.no_action && d.actions.is_empty());
 }
 
+/// Say each, and what the only action does about it.
+fn does(rig: &Rig, said: &[&str]) -> Vec<Does> {
+    said.iter().map(|s| rig.does(s, 0.0).0).collect()
+}
+
+#[test]
+fn an_action_fires_once_when_the_detection_is_sure_enough() {
+    use Does::*;
+    let level = |c: f64| Rig::new(vec![harmless(json!({"confidence": c}))]);
+    let grows = ["1:John 3:16@0.6", "1:John 3:16@0.92", "1!John 3:16@1"];
+    assert_eq!(does(&level(0.5), &grows), [Fire, Fired, Fired]);
+    assert_eq!(does(&level(0.85), &grows), [Nothing, Fire, Fired]);
+    assert_eq!(does(&level(0.95), &grows), [Nothing, Nothing, Fire]);
+    let auto = Rig::new(vec![harmless(json!({"fire": "auto"}))]);
+    assert_eq!(does(&auto, &["1:a@0.01", "1!a@1"]), [Fire, Fired]);
+    // The number is free again, and this is another detection.
+    auto.say("1!b", 9.0);
+    let What::Detection(d) = auto.next_detection() else {
+        panic!()
+    };
+    assert_eq!((d.id, d.revision, d.update), (2, 1, Update::New));
+}
+
+#[test]
+fn a_change_after_it_fired_is_sent_as_a_correction() {
+    use Does::*;
+    let (url, requests) = server(OK, Duration::ZERO);
+    let rig = Rig::new(vec![json!({"name": "a", "url": url, "confidence": 0.5})]);
+    let said = [
+        "1:John 3@0.6",
+        "1:John 3@0.7",
+        "1:John 3:16@0.4",
+        "1!John 3:16@1",
+    ];
+    // It waits until the new reading is sure enough too. Quiet time does not stop it.
+    assert_eq!(does(&rig, &said), [Fire, Fired, Fired, Correct]);
+    assert!(rig.hub.wait_idle(SOON));
+    let sent: Vec<Json> = requests.try_iter().map(|r| body(&r)).collect();
+    let told = |b: &Json| {
+        json!([
+            b["id"],
+            b["summary"],
+            b["update"],
+            b["revision"],
+            b["settled"]
+        ])
+    };
+    assert_eq!(
+        sent.iter().map(told).collect::<Vec<_>>(),
+        [
+            json!([1, "John 3", "new", 1, false]),
+            json!([1, "John 3:16", "correction", 4, true])
+        ]
+    );
+
+    // What was sent is wrong, so the settled reading goes even if it is less sure.
+    let sure = Rig::new(vec![harmless(json!({"confidence": 0.85}))]);
+    assert_eq!(
+        does(&sure, &["1:a@0.9", "1:b@0.8", "1!b@0.7"]),
+        [Fire, Fired, Correct]
+    );
+    let off = Rig::new(vec![harmless(json!({"corrections": false}))]);
+    assert_eq!(does(&off, &["1:a@0.9", "1!b@1"]), [Fire, Fired]);
+    let only = Rig::new(vec![harmless(json!({"only": {"word": "a"}}))]);
+    assert_eq!(does(&only, &["1:a@0.9", "1!b@1"]), [Fire, Fired]);
+    // A detail that every detection has can be asked for too.
+    let settled = Rig::new(vec![harmless(
+        json!({"fire": "auto", "only": {"settled": true}}),
+    )]);
+    assert_eq!(does(&settled, &["1:a@0.9", "1!a@1"]), [Nothing, Fire]);
+}
+
+#[test]
+fn what_was_nothing_after_all_fires_nothing() {
+    let rig = Rig::new(vec![
+        harmless(json!({"fire": "ask"})),
+        harmless(json!({"name": "b", "fire": "auto"})),
+    ]);
+    rig.say("1:a@0.4", 0.0);
+    let w = rig.wait();
+    rig.say("1!a@0", 0.0);
+    let e = rig.ended();
+    assert_eq!((e.id, e.how), (w.id, Ended::Withdrawn));
+    assert_eq!(rig.hub.waiting(), []);
+    assert!(rig.hub.wait_idle(SOON));
+    let events: Vec<What> = rig.events.try_iter().map(|e| e.what).collect();
+    assert!(!events.iter().any(|e| matches!(e, What::Waiting(_))));
+    // One that nobody had heard of is not told at all.
+    rig.say("5!a@0", 0.0);
+    assert!(rig.events.try_iter().next().is_none());
+}
+
+#[test]
+fn a_waiting_card_follows_the_detection() {
+    let rig = Rig::new(vec![harmless(json!({"fire": "ask"}))]);
+    rig.say("1:John 3@0.4", 0.0);
+    let first = rig.wait();
+    rig.say("1:John 3:16@0.9", 0.0);
+    let second = rig.wait();
+    assert_eq!((second.id, &*second.summary), (first.id, "John 3:16"));
+    assert_eq!((first.revision, second.revision), (1, 2));
+    assert_eq!(rig.hub.waiting(), std::slice::from_ref(&second));
+    // Clicked as it changed: what was on the screen is fired, and then corrected.
+    rig.hub.fire(first.id, Some(1), None).unwrap();
+    let (one, two) = (rig.result(), rig.result());
+    assert_eq!((&*one.summary, one.update), ("John 3", Update::New));
+    assert_eq!(
+        (&*two.summary, two.update),
+        ("John 3:16", Update::Correction)
+    );
+    // And it goes on being corrected, without waiting again.
+    assert_eq!(rig.does("1!John 3:16-18@1", 0.0).0, Does::Correct);
+    assert_eq!(rig.result().summary, "John 3:16-18");
+
+    // What a person chose stands, and what they let go stays away.
+    rig.say("2:x@0.5@y", 20.0);
+    rig.hub.fire(rig.wait().id, None, Some(0)).unwrap();
+    assert_eq!(rig.does("2!z@1", 20.0).0, Does::Fired);
+    rig.say("3:p@0.5", 40.0);
+    rig.hub.dismiss(rig.wait().id).unwrap();
+    assert_eq!(rig.does("3!q@1", 40.0).0, Does::Nothing);
+}
+
+#[test]
+fn a_plugin_that_is_turned_off_leaves_nothing_open() {
+    let rig = Rig::new(vec![]);
+    rig.say("1:a@0.4", 0.0);
+    rig.next();
+    rig.hub.set_enabled("echo", false).unwrap();
+    let What::Detection(d) = rig.next_detection() else {
+        panic!()
+    };
+    assert_eq!((d.id, d.update, d.settled), (1, Update::Withdrawn, true));
+}
+
 #[test]
 fn quiet_time() {
     let rig = Rig::new(vec![harmless(json!({"quiet": 5}))]);
@@ -417,8 +574,8 @@ fn waiting_for_a_click() {
         rig.does("first@0.7", 20.0),
         (Does::Nothing, "already waiting for a click".into())
     );
-    assert!(rig.hub.fire(w.id, Some(1)).is_err());
-    rig.hub.fire(w.id, Some(0)).unwrap();
+    assert!(rig.hub.fire(w.id, None, Some(1)).is_err());
+    rig.hub.fire(w.id, None, Some(0)).unwrap();
     let e = rig.ended();
     assert_eq!((e.id, e.how, e.alternative), (w.id, Ended::Fired, Some(0)));
     let (one, two) = (rig.result(), rig.result());
@@ -429,7 +586,7 @@ fn waiting_for_a_click() {
     assert_ne!(one.action, two.action);
     assert!(rig
         .hub
-        .fire(w.id, None)
+        .fire(w.id, None, None)
         .unwrap_err()
         .contains("no longer waiting"));
 
@@ -450,7 +607,7 @@ fn the_alternative_picked_is_what_is_sent() {
     let (url, requests) = server(OK, Duration::ZERO);
     let rig = Rig::new(vec![json!({"name": "a", "url": url, "fire": "ask"})]);
     rig.say("first@0.7@second", 0.0);
-    rig.hub.fire(rig.wait().id, Some(0)).unwrap();
+    rig.hub.fire(rig.wait().id, None, Some(0)).unwrap();
     let b = body(&requests.recv_timeout(SOON).unwrap());
     assert_eq!(
         (&b["summary"], &b["fields"]["word"]),
@@ -470,7 +627,7 @@ fn what_waits_lapses() {
     let w = rig.wait();
     let (a, b) = (rig.ended(), rig.ended());
     assert_eq!((a.id, a.how, b.how), (w.id, Ended::Lapsed, Ended::Lapsed));
-    assert!(rig.hub.fire(w.id, None).is_err());
+    assert!(rig.hub.fire(w.id, None, None).is_err());
     assert_eq!(rig.hub.waiting(), []);
 }
 
@@ -517,7 +674,7 @@ fn the_callback_may_use_the_hub() {
         serde_json::from_value(settings).unwrap(),
         LAPSE,
         move |e| match &e.what {
-            What::Waiting(w) => inner.get().unwrap().fire(w.id, None).unwrap(),
+            What::Waiting(w) => inner.get().unwrap().fire(w.id, None, None).unwrap(),
             What::Action(r) => tell.lock().unwrap().send(r.ok).unwrap(),
             _ => {}
         },

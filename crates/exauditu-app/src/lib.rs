@@ -2,7 +2,6 @@
 //! [`backend`]; this file only passes the window's questions on, and keeps the tray true.
 
 mod backend;
-mod guess;
 
 use backend::{General, Program, State as Listening};
 use exauditu_speech::settings::AudioSettings;
@@ -37,8 +36,8 @@ fn stop(p: Prog) {
     p.stop()
 }
 #[tauri::command(async)]
-fn fire(p: Prog, id: u64, alternative: Option<usize>) -> Answer<()> {
-    p.hub().fire(id, alternative)
+fn fire(p: Prog, id: u64, revision: u32, alternative: Option<usize>) -> Answer<()> {
+    p.hub().fire(id, Some(revision), alternative)
 }
 #[tauri::command(async)]
 fn dismiss(p: Prog, id: u64) -> Answer<()> {

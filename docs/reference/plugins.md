@@ -24,6 +24,9 @@ Hears Bible references, such as "John three sixteen", and works out which passag
 | `{{confidence}}` | number | How sure the plugin is, from 0 to 1 | `0.97` |
 | `{{plugin}}` | text | The name of the plugin | `bible` |
 | `{{summary}}` | text | The detection in a few words, as the log shows it | `John 3:16-18` |
+| `{{settled}}` | true or false | `true` when this will not change any more, `false` while more words may still change it | `true` |
+| `{{update}}` | text | `new` the first time the action fires for something, `correction` when it fires again because that was something else | `new` |
+| `{{revision}}` | number | Which report of the detection this is, counted from 1. A later one is newer. | `1` |
 
 ## Phrases
 
@@ -38,6 +41,9 @@ Besides these, each detail that a trigger names is there under its own name: `hy
 | `{{plugin}}` | text | The name of the plugin | `phrases` |
 | `{{summary}}` | text | The detection in a few words, as the log shows it | `hymn` |
 | `{{confidence}}` | number | How sure the plugin is, from 0 to 1 | `1` |
+| `{{settled}}` | true or false | `true` when this will not change any more, `false` while more words may still change it | `true` |
+| `{{update}}` | text | `new` the first time the action fires for something, `correction` when it fires again because that was something else | `new` |
+| `{{revision}}` | number | Which report of the detection this is, counted from 1. A later one is newer. | `1` |
 
 ## Any plugin
 
@@ -49,3 +55,6 @@ These are there whatever the plugin.
 | `{{summary}}` | text | The detection in a few words, as the log shows it | `John 3:16-18` |
 | `{{heard}}` | text | The words that were spoken | `John three, sixteen to eighteen` |
 | `{{confidence}}` | number | How sure the plugin is, from 0 to 1 | `0.97` |
+| `{{settled}}` | true or false | `true` when this will not change any more, `false` while more words may still change it | `true` |
+| `{{update}}` | text | `new` the first time the action fires for something, `correction` when it fires again because that was something else | `new` |
+| `{{revision}}` | number | Which report of the detection this is, counted from 1. A later one is newer. | `1` |

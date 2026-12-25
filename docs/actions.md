@@ -26,6 +26,9 @@ These work with every plugin:
 | `{{summary}}` | text | The detection in a few words, as the log shows it | `John 3:16-18` |
 | `{{heard}}` | text | The words that were spoken | `John three, sixteen to eighteen` |
 | `{{confidence}}` | number | How sure the plugin is, from 0 to 1 | `0.97` |
+| `{{settled}}` | true or false | `true` when this will not change any more, `false` while more words may still change it | `true` |
+| `{{update}}` | text | `new` the first time the action fires for something, `correction` when it fires again because that was something else | `new` |
+| `{{revision}}` | number | Which report of the detection this is, counted from 1. A later one is newer. | `1` |
 
 <!-- end of table -->
 
@@ -291,8 +294,9 @@ These are the same for all three types:
 | --- | --- | --- |
 | `name` | Your name for it. No two actions of a plugin may have the same. | it must be given |
 | `type` | `"webhook"`, `"api"` or `"command"` | `"webhook"` |
-| `fire` | `"auto"`: always. `"above"`: when the plugin is at least as sure as `confidence`. `"ask"`: it waits in the window for a click, for a minute. | `"above"` |
+| `fire` | `"auto"`: at the first report. `"above"`: as soon as the plugin is as sure as `confidence`. `"ask"`: it waits in the window for a click, for a minute. | `"above"` |
 | `confidence` | How sure the plugin must be for `"above"`, from 0 to 1 | `0.85` |
+| `corrections` | If what it fired for turns out to be something else, `true` fires it again with that, marked as a correction. `false`: it fires once. | `true` |
 | `only` | Fire only when details have these values: `{ kind = "explicit" }`. With more than one, all must match. | any |
 | `quiet` | Seconds before the same detection fires this action again | `5` |
 | `time_limit` | Seconds it may take. After that it is stopped, and logged as failed. | `10` |

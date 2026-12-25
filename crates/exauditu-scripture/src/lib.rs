@@ -23,7 +23,8 @@
 //! ```
 //!
 //! With a [`BibleText`] the detector also hears when a passage already named is being
-//! read aloud. The `bsb` feature builds one in.
+//! read aloud. The text comes from [Scriptorium](https://github.com/solafide-dev/scriptorium),
+//! which reads Bible files of many formats; the `bsb` feature builds in the one it carries.
 //!
 //! TODO: quote matching. Noticing a verse that is read aloud when its passage has not
 //! been named (a search of the whole Bible) is not done yet.

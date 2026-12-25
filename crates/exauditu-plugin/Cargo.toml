@@ -1,0 +1,12 @@
+[package]
+name = "exauditu-plugin"
+description = "ExAuditu: the interface of a plugin, which notices things in what is said"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+indexmap = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }

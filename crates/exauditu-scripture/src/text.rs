@@ -2,7 +2,7 @@
 //! passages already in play. This is not a search of the whole Bible for a quoted
 //! verse; it only answers "which of these chapters is being read?".
 
-use crate::versification::Versification;
+use crate::versification::BOOK_NAMES;
 use std::collections::HashMap;
 
 /// The words of a Bible translation, for telling which of the passages already
@@ -43,37 +43,24 @@ fn stem(word: &str) -> &str {
 }
 
 impl BibleText {
-    /// Read a Bible text with one verse on each line: the reference, a tab and the
-    /// words ("John 3:16\tFor God so loved the world..."). Lines that are not a
-    /// verse are skipped. Verses are numbered as in English Bibles.
-    pub fn parse(text: &str) -> Self {
-        let english = Versification::English;
-        let mut books: Vec<Vec<Vec<Vec<u32>>>> = vec![Vec::new(); english.book_count()];
+    /// The words of a Bible read by Scriptorium. Headings, psalm titles and notes are
+    /// not spoken as verses, and are left out.
+    pub fn new(bible: &scriptorium::Bible) -> Self {
+        let mut books: Vec<Vec<Vec<Vec<u32>>>> = vec![Vec::new(); BOOK_NAMES.len()];
         let mut ids: HashMap<String, u32> = HashMap::new();
         let mut seen: Vec<u32> = Vec::new();
         let mut verses = 0u32;
-        for line in text.lines() {
-            let Some((reference, words)) = line.split_once('\t') else {
+        for found in bible.verses() {
+            // Scriptorium counts books from 1, this crate from 0.
+            let Some(book) = found.book_number().map(|n| n as usize - 1) else {
                 continue;
             };
-            let Some((name, place)) = reference.rsplit_once(' ') else {
-                continue;
-            };
-            let Some((chapter, verse)) = place.split_once(':') else {
-                continue;
-            };
-            let (Some(book), Ok(chapter), Ok(verse)) = (
-                english.book_index(if name == "Psalm" { "Psalms" } else { name }),
-                chapter.parse::<usize>(),
-                verse.parse::<usize>(),
-            ) else {
-                continue;
-            };
+            let (chapter, verse) = (found.chapter as usize, found.verse.number as usize);
             if !(1..=200).contains(&chapter) || !(1..=200).contains(&verse) {
                 continue;
             }
             let mut set: Vec<u32> = Vec::new();
-            for w in words.split(|c: char| !c.is_alphabetic()) {
+            for w in found.verse.text.split(|c: char| !c.is_alphabetic()) {
                 let w = w.to_lowercase();
                 if w.len() < 2 || COMMON.contains(&w.as_str()) {
                     continue;
@@ -107,11 +94,12 @@ impl BibleText {
         BibleText { books, ids, weight }
     }
 
-    /// The Berean Standard Bible (public domain), built in with the `bsb` feature.
+    /// The Berean Standard Bible (public domain), which Scriptorium carries with the
+    /// `bsb` feature.
     #[cfg(feature = "bsb")]
     pub fn bsb() -> std::sync::Arc<BibleText> {
         static BSB: std::sync::OnceLock<std::sync::Arc<BibleText>> = std::sync::OnceLock::new();
-        BSB.get_or_init(|| std::sync::Arc::new(BibleText::parse(include_str!("../data/bsb.txt"))))
+        BSB.get_or_init(|| std::sync::Arc::new(BibleText::new(scriptorium::bsb())))
             .clone()
     }
 

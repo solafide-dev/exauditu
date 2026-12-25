@@ -1,0 +1,13 @@
+[package]
+name = "exauditu-plugin-phrases"
+description = "ExAuditu: the Phrases plugin, which listens for wording of your own"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+exauditu-plugin = { path = "../../exauditu-plugin" }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

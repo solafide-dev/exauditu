@@ -1,0 +1,16 @@
+[package]
+name = "exauditu-plugin-bible"
+description = "ExAuditu: the Bible plugin, which hears Bible references"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+exauditu-plugin = { path = "../../exauditu-plugin" }
+exauditu-scripture = { path = "../../exauditu-scripture", features = ["bsb"] }
+scriptorium = { workspace = true, features = ["bsb"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

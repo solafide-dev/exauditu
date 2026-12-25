@@ -2,10 +2,18 @@
 resolver = "2"
 members = [
     "crates/exauditu",
+    "crates/exauditu-core",
     "crates/exauditu-eval",
+    "crates/exauditu-plugin",
     "crates/exauditu-scripture",
     "crates/exauditu-speech",
+    "crates/plugins/bible",
+    "crates/plugins/phrases",
 ]
+
+[workspace.dependencies]
+# All Bible text comes through Scriptorium. It is not on crates.io, so a release is named here.
+scriptorium = { git = "https://github.com/solafide-dev/scriptorium", tag = "v0.3.0", default-features = false }
 
 [workspace.package]
 version = "0.1.0"

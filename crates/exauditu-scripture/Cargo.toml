@@ -7,10 +7,11 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-# Build in the Berean Standard Bible (4 MB), for `BibleText::bsb()`.
-bsb = []
+# Build in the Berean Standard Bible that Scriptorium carries, for `BibleText::bsb()`.
+bsb = ["scriptorium/bsb"]
 
 [dependencies]
+scriptorium = { workspace = true }
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

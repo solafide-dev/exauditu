@@ -269,12 +269,16 @@ fn the_main_passage_lasts_and_side_passages_fade() {
 // ---- Reading aloud ----
 
 /// Two chapters' worth of King James Version, for listening without the full text.
-const KJV: &str = "Psalm 23:1\tThe LORD is my shepherd; I shall not want.
-Psalm 23:2\tHe maketh me to lie down in green pastures: he leadeth me beside the still waters.
-Psalm 23:3\tHe restoreth my soul: he leadeth me in the paths of righteousness for his name's sake.
-Psalm 23:4\tYea, though I walk through the valley of the shadow of death, I will fear no evil.
-John 10:1\tVerily, verily, I say unto you, He that entereth not by the door into the sheepfold, but climbeth up some other way, the same is a thief and a robber.
-John 10:2\tBut he that entereth in by the door is the shepherd of the sheep.
+const KJV: &str = "\\id PSA
+\\c 23
+\\v 1 The LORD is my shepherd; I shall not want.
+\\v 2 He maketh me to lie down in green pastures: he leadeth me beside the still waters.
+\\v 3 He restoreth my soul: he leadeth me in the paths of righteousness for his name's sake.
+\\v 4 Yea, though I walk through the valley of the shadow of death, I will fear no evil.
+\\id JHN
+\\c 10
+\\v 1 Verily, verily, I say unto you, He that entereth not by the door into the sheepfold, but climbeth up some other way, the same is a thief and a robber.
+\\v 2 But he that entereth in by the door is the shepherd of the sheep.
 ";
 
 #[test]
@@ -290,7 +294,9 @@ fn reading_a_passage_aloud_brings_it_back() {
         (310.0, "Now verse 4."),
     ];
     assert_eq!(last(talk).0, "John 10:4");
-    let bible = Arc::new(BibleText::parse(KJV));
+    let mut bible = scriptorium::Bible::default();
+    scriptorium::readers::usfm::parse_usfm(KJV, "test", &mut bible);
+    let bible = Arc::new(BibleText::new(&bible));
     let heard = Detector::default().with_bible(bible);
     let (_, refs) = heard.detect_segments(&sermon(talk));
     let r = refs.last().unwrap();

@@ -1,0 +1,25 @@
+[package]
+name = "exauditu-core"
+description = "ExAuditu: the plugins, the actions they fire, their settings and the session's log"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+exauditu-plugin = { path = "../exauditu-plugin" }
+exauditu-plugin-bible = { path = "../plugins/bible" }
+exauditu-plugin-phrases = { path = "../plugins/phrases" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "7"
+indexmap = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+toml_edit = { version = "0.25", features = ["serde"] }
+ureq = "3.6"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

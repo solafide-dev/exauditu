@@ -454,11 +454,10 @@ impl Program {
         if audio.source == SourceKind::Input {
             return sample::listen(self, stop);
         }
-        let plan = self.plan(stop)?;
+        let (plan, auto) = self.plan(stop)?;
         if stop.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let auto = plan.fallback.is_some();
         let next = plan.fallback;
         self.change(|s| s.doing = Some(format!("Loading {}", plan.engine)));
         let feed = Arc::new(Mutex::new(Feed::default()));
@@ -536,18 +535,21 @@ impl Program {
         self.say(e);
     }
 
-    /// Decide what to listen with, and have its model here.
-    fn plan(&self, stop: &AtomicBool) -> Result<Plan> {
+    /// Decide what to listen with, and have its model here. Also whether ExAuditu chose it.
+    fn plan(&self, stop: &AtomicBool) -> Result<(Plan, bool)> {
         let speech = Speech::load()?;
         let machine = Machine::this()?;
         if let EngineSetting::Named(engine) = speech.engine {
             self.have(engine)?;
-            return Ok(Plan {
-                engine,
-                threads: speech.threads.unwrap_or_else(|| machine.threads()),
-                reason: format!("{engine}: it was chosen under Speech"),
-                fallback: None,
-            });
+            return Ok((
+                Plan {
+                    engine,
+                    threads: speech.threads.unwrap_or_else(|| machine.threads()),
+                    reason: format!("{engine}: it was chosen under Speech"),
+                    fallback: None,
+                },
+                false,
+            ));
         }
         let choice = match choose::remembered(&machine) {
             Some(c) => c,
@@ -566,12 +568,15 @@ impl Program {
                     "text": format!("There is no lighter engine to change to if this computer falls behind: {e:#}") })),
             }
         }
-        Ok(Plan {
-            engine: choice.engine,
-            threads: speech.threads.unwrap_or(choice.threads),
-            reason: choice.reason,
-            fallback,
-        })
+        Ok((
+            Plan {
+                engine: choice.engine,
+                threads: speech.threads.unwrap_or(choice.threads),
+                reason: choice.reason,
+                fallback,
+            },
+            true,
+        ))
     }
 
     // Models, and the check of this computer

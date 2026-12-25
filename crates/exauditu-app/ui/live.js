@@ -61,9 +61,10 @@ export default function live(app) {
     lines.clear();
     text.replaceChildren(h("div", { class: "lbl" }, "Transcript"));
     if (!app.phrases.size) {
-      text.append(h("p", { class: "muted" }, app.status.state === "listening"
-        ? "Nothing has been said yet."
-        : "Press Start. The words appear here as they are spoken."));
+      text.append(h("p", { class: "muted" }, {
+        stopped: "Press Start. The words appear here as they are spoken.",
+        starting: "Listening begins in a moment. The first time takes longer, while the speech model is downloaded and tried.",
+      }[app.status.state] || "Nothing has been said yet."));
     }
     app.phrases.forEach(drawPhrase);
   }

@@ -23,6 +23,7 @@ export default function live(app) {
   const status = h("div", { class: "status" });
   const text = h("div", { class: "pane t" });
   const waiting = h("div");
+  const hearing = h("div", { class: "hearing muted" });
   const log = h("div");
 
   function drawStatus() {
@@ -45,6 +46,14 @@ export default function live(app) {
   const said = (p) => [...app.found.values()]
     .filter((d) => near(d, p)).map((d) => d.heard);
 
+  let guessed = null;
+  function drawHearing() {
+    hearing.textContent = app.hearing ? `Hearing: ${app.hearing.summary}…` : "";
+    // Mark it in the words, and unmark the one before.
+    for (const g of [guessed, app.hearing]) if (g) app.phrases.forEach((p) => { if (near(g, p)) drawPhrase(p); });
+    guessed = app.hearing;
+  }
+
   const lines = new Map();
   function drawPhrase(p) {
     let line = lines.get(p.id);
@@ -54,7 +63,9 @@ export default function live(app) {
       text.append(line);
     }
     line.className = p.settled ? "" : "muted";
-    line.replaceChildren(...mark(p.text, said(p)).map(([t, on]) => (on ? h("span", { class: "hl" }, t) : t)));
+    const guess = app.hearing && near(app.hearing, p) ? [app.hearing.heard] : [];
+    line.replaceChildren(...mark(p.text, said(p)).flatMap(([t, on]) => (on ? [h("span", { class: "hl" }, t)]
+      : mark(t, guess).map(([u, early]) => (early ? h("span", { class: "early" }, u) : u)))));
   }
 
   function drawText() {
@@ -119,14 +130,15 @@ export default function live(app) {
     app.found.forEach(drawFound);
   }
 
-  drawStatus(); drawText(); drawWaiting(); drawLog();
+  drawStatus(); drawText(); drawWaiting(); drawLog(); drawHearing();
   return {
-    el: h("div", {}, status, h("div", { class: "cols" }, text, h("div", { class: "pane live-side" }, waiting, log))),
+    el: h("div", {}, status, h("div", { class: "cols" }, text, h("div", { class: "pane live-side" }, hearing, waiting, log))),
     shown() { text.scrollTop = text.scrollHeight; },
     on(e) {
       if (e.type === "level") level(e.level);
-      else if (e.type === "status") { drawStatus(); if (!app.phrases.size) drawText(); }
-      else if (e.type === "began") { drawText(); drawWaiting(); drawLog(); }
+      else if (e.type === "status") { drawStatus(); drawHearing(); if (!app.phrases.size) drawText(); }
+      else if (e.type === "hearing") atEnd(drawHearing);
+      else if (e.type === "began") { drawText(); drawWaiting(); drawLog(); drawHearing(); }
       else if (e.type === "phrase") atEnd(() => (app.phrases.size === 1 ? drawText() : drawPhrase(e)));
       else if (e.type === "detection") {
         if (app.found.size === 1) drawLog(); else drawFound(app.found.get(e.id));

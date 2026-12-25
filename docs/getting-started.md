@@ -39,7 +39,7 @@ The first time, ExAuditu downloads what it needs to understand speech, up to 850
 
 When it says **Listening**, speak. The words appear on the left. Say "Turn with me to John three sixteen, for God so loved the world", and **John 3:16** appears in the log on the right, with "no action" under it. Nothing was sent anywhere: you have not asked for anything to be done yet.
 
-A passage appears when the words after it are heard, or after a short pause. "John three" might still become "John three sixteen", so ExAuditu waits to be sure.
+A passage appears when the words after it are heard, or after a short pause. "John three" might still become "John three sixteen", so ExAuditu waits to be sure. Meanwhile the window shows its guess, as **Hearing: John 3…** above the log, with a dashed line under the words. A guess may change, and nothing is done about it.
 
 ## 4. Have it do something
 

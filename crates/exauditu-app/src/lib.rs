@@ -2,6 +2,7 @@
 //! [`backend`]; this file only passes the window's questions on, and keeps the tray true.
 
 mod backend;
+mod guess;
 
 use backend::{General, Program, State as Listening};
 use exauditu_speech::settings::AudioSettings;

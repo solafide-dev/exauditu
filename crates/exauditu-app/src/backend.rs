@@ -4,6 +4,7 @@
 //! `exauditu-core`, which has the plugins, their actions and the log. The window is told of
 //! everything in JSON; the hub's events reach it as they are in that crate's INTERFACE.md.
 
+use crate::guess::Guess;
 use anyhow::{bail, Context, Result};
 use exauditu_core::{paths, settings_file, Action, AppSettings, Hub, LogSettings, Piece};
 use exauditu_speech::audio::{self, Heard, Source};
@@ -294,7 +295,10 @@ impl Program {
         }
         let next = plan.fallback;
         self.change(|s| s.doing = Some(format!("Loading {}", plan.engine)));
+        let bible = self.hub.settings().plugins.get("bible").cloned();
+        let mut guess = Guess::new(&bible.unwrap_or_default());
         let result = live::listen(plan, source, audio.channel(), stop.clone(), &mut |e| {
+            let heard = e.heard;
             match e.what {
                 What::Started {
                     engine,
@@ -321,15 +325,37 @@ impl Program {
                         s.reason = reason;
                     });
                 }
-                What::Partial(p) => self.show(p, false),
-                What::Final(p) => self.show(p, true),
-                What::Settled(p) => self.hub.on_text(&Piece {
-                    text: p.text,
-                    start: p.start,
-                    end: p.end,
-                }),
-                What::Pause => self.hub.flush(),
-                What::Level { peak } => self.say(json!({ "type": "level", "level": peak })),
+                What::Partial(p) => {
+                    guess.spoken(&p);
+                    self.show(p, false)
+                }
+                What::Final(p) => {
+                    guess.spoken(&p);
+                    self.show(p, true)
+                }
+                What::Settled(p) => {
+                    guess.settled(&p);
+                    self.hub.on_text(&Piece {
+                        text: p.text,
+                        start: p.start,
+                        end: p.end,
+                    })
+                }
+                What::Next(begun) => self.hub.on_next(&begun),
+                What::Pause => {
+                    guess.pause();
+                    self.hub.flush()
+                }
+                What::Level { peak } => {
+                    self.say(json!({ "type": "level", "level": peak }));
+                    // It comes about ten times a second, which suits this too.
+                    if let Some(h) = guess.look(heard) {
+                        self.say(match h {
+                            Some(h) => json!({ "type": "hearing", "summary": h.summary, "heard": h.heard, "start": h.start, "end": h.end }),
+                            None => json!({ "type": "hearing", "summary": null }),
+                        });
+                    }
+                }
                 What::Stopped => (),
                 What::Notice(n) => {
                     if n.code == NoticeCode::EngineChanged {

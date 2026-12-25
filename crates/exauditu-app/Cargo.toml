@@ -23,6 +23,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 exauditu-core = { path = "../exauditu-core" }
+exauditu-scripture = { path = "../exauditu-scripture", features = ["bsb"] }
 exauditu-speech = { path = "../exauditu-speech" }
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-autostart = "2"

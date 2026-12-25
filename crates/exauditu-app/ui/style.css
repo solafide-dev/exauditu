@@ -97,6 +97,9 @@ section.pane > * { max-width: 728px; }
 .pane > .lbl:not(:first-child) { margin-top: 14px; }
 .t p { margin: 0 0 8px; }
 .t { max-height: calc(100vh - 100px); overflow-y: auto; }
+.early { border-bottom: 1px dashed var(--muted-fg); }
+/* Its place is kept when it is empty, so that nothing jumps. */
+.hearing { min-height: 20px; margin-bottom: 8px; font-size: 13px; }
 .hl { background: var(--mark); border-radius: 3px; padding: 0 2px; }
 main .cols { min-height: calc(100vh - 95px); }
 .live-side { max-height: calc(100vh - 100px); overflow-y: auto; }

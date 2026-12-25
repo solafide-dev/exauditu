@@ -15,6 +15,7 @@ const app = {
   phrases: new Map(),
   found: new Map(),
   waiting: new Map(),
+  hearing: null,
   busy: { check: null, downloads: {} },
   call,
   say,
@@ -75,8 +76,10 @@ async function show() {
 
 function take(event) {
   switch (event.type) {
-    case "status": app.status = event; break;
-    case "began": app.phrases.clear(); app.found.clear(); app.waiting.clear(); break;
+    case "status": app.status = event; if (event.state === "stopped") app.hearing = null; break;
+    case "began": app.phrases.clear(); app.found.clear(); app.waiting.clear(); app.hearing = null; break;
+    // A guess, which may still change. Nothing is done about it.
+    case "hearing": app.hearing = event.summary ? event : null; break;
     case "phrase": keep(app.phrases, event); break;
     case "detection": keep(app.found, { ...event, results: [] }); break;
     case "action": {

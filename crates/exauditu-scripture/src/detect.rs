@@ -1,7 +1,7 @@
 //! Finding Bible references in text.
 
 use crate::books::*;
-use crate::session::Session;
+use crate::session::{Session, PSALMS};
 use crate::text::BibleText;
 use crate::versification::Versification;
 use serde::Serialize;
@@ -419,6 +419,17 @@ pub(crate) struct Num {
     pub(crate) ordinal: bool,
 }
 
+/// The last figure of a number said as "one oh two", which starts at i. Only looks past
+/// the first word when the next is "oh", so an ordinary "one" is settled as before.
+fn oh_number(toks: &Toks, i: usize) -> Option<u32> {
+    let oh = toks.all().get(i + 1)?;
+    if !(oh.is_word("oh") || oh.is_word("o")) {
+        return None;
+    }
+    let last = toks.get(i + 2).filter(|t| t.kind == TK::Word)?;
+    unit_word(&last.text).filter(|v| *v > 0)
+}
+
 /// Read a cardinal or ordinal number at i, in digits or words.
 pub(crate) fn read_number(toks: &Toks, i: usize) -> Option<Num> {
     let t = toks.get(i)?;
@@ -463,6 +474,15 @@ pub(crate) fn read_number(toks: &Toks, i: usize) -> Option<Num> {
             hundreds = u;
             idx = i + 2;
             any = true;
+        } else if (1..=9).contains(&u) {
+            if let Some(v) = oh_number(toks, i) {
+                return Some(Num {
+                    value: u * 100 + v,
+                    next: i + 3,
+                    digits: false,
+                    ordinal: false,
+                });
+            }
         }
     } else if w == "hundred" {
         hundreds = 1;
@@ -650,6 +670,9 @@ pub(crate) fn match_book(toks: &Toks, i: usize) -> Option<BookMatch> {
     if t.kind != TK::Word {
         return None;
     }
+    if let Some(found) = counted_book(toks, i) {
+        return Some(found);
+    }
     // Longest match first.
     for len in (1..=tbl.max_words).rev() {
         if i + len > toks.all().len() {
@@ -687,8 +710,47 @@ pub(crate) fn match_book(toks: &Toks, i: usize) -> Option<BookMatch> {
     None
 }
 
+/// "one Samuel twenty eight": a speech engine that writes numbers as words writes the
+/// first book of Samuel this way. Because "the one John baptized" is ordinary speech, a
+/// chapter or verse must follow the name.
+fn counted_book(toks: &Toks, i: usize) -> Option<BookMatch> {
+    let number = match toks[i].text.as_str() {
+        "one" => "1",
+        "two" => "2",
+        "three" => "3",
+        _ => return None,
+    };
+    let name = toks
+        .get(i + 1)
+        .filter(|n| n.kind == TK::Word && NUMBERED_BASES.contains(&n.text.as_str()))?;
+    let words = [number.to_string(), name.text.clone()];
+    let c = table().lookup(&words)?[0];
+    if c.kind == NameKind::Abbrev {
+        return None;
+    }
+    let mut k = i + 2;
+    if toks.get(k).is_some_and(|t| t.is_punct(',')) {
+        k += 1;
+    }
+    let numbered = toks
+        .get(k)
+        .is_some_and(|t| is_chapter_word(t) || is_verse_word(t))
+        || read_number(toks, k).is_some_and(|n| !n.ordinal);
+    numbered.then_some(BookMatch {
+        book: Some(c.book),
+        group: None,
+        end: i + 2,
+        kind: c.kind,
+        abbrev_only: false,
+        common_word: false,
+    })
+}
+
 /// Does a numbered book name start at i ("1 Corinthians")?
 fn starts_book_again(toks: &Toks, i: usize) -> bool {
+    if toks.get(i).is_some_and(|t| t.kind == TK::Word) && counted_book(toks, i).is_some() {
+        return true;
+    }
     match ordinal_prefix(toks, i) {
         Some((_, used)) => toks
             .get(i + used)
@@ -988,6 +1050,72 @@ pub(crate) fn read_verse_tail(
     run
 }
 
+/// What is counted in "I told Mark two things". A number before one of these is not a chapter.
+const COUNTED: &[&str] = &[
+    "things",
+    "people",
+    "times",
+    "men",
+    "women",
+    "years",
+    "days",
+    "weeks",
+    "months",
+    "hours",
+    "minutes",
+    "ways",
+    "reasons",
+    "questions",
+    "children",
+    "kids",
+    "guys",
+    "more",
+    "other",
+    "different",
+    "of",
+    "or",
+];
+
+/// Is "Mark four" or "Acts two thirty nine", with the number in words, a reference? These
+/// names are also ordinary words ("a distant mark", "the job one man did"), so it takes a
+/// capital inside a sentence, a word like "in" before it, or a chapter and a verse together.
+fn spoken_as_book(opts: &Options, toks: &Toks, bi: usize, book: usize, first: Num) -> bool {
+    // Only names of one word are ever common words, so the number comes right after.
+    if first.ordinal || first.next <= bi + 1 || toks[bi + 1].kind != TK::Word {
+        return false;
+    }
+    let after = toks.get(first.next);
+    if after.is_some_and(|t| COUNTED.contains(&t.text.as_str())) {
+        return false;
+    }
+    let before = bi.checked_sub(1).map(|k| &toks[k]);
+    let inside =
+        before.is_some_and(|t| t.kind != TK::Punct('.') && !matches!(t.kind, TK::Punct('?' | '!')));
+    if toks[bi].caps && inside {
+        return true;
+    }
+    let name = toks[bi].text.as_str();
+    // "add numbers one to ten"
+    if !toks[bi].caps && !matches!(name, "mark" | "acts") {
+        return false;
+    }
+    if !toks[bi].caps
+        && before.is_some_and(|t| t.is_word("in") || t.is_word("of") || t.is_word("through"))
+    {
+        return true;
+    }
+    let vers = opts.versification;
+    first.value as usize <= vers.chapter_count(book)
+        && read_number(toks, first.next).is_some_and(|m| {
+            !m.ordinal
+                && m.value >= 10
+                && m.value <= vers.verse_count(book, first.value as u16) as u32
+                && !toks
+                    .get(m.next)
+                    .is_some_and(|t| COUNTED.contains(&t.text.as_str()))
+        })
+}
+
 /// Parse an explicit reference whose book name starts at token bi.
 pub(crate) fn parse_explicit(
     opts: &Options,
@@ -1025,14 +1153,18 @@ pub(crate) fn parse_explicit(
         saw_verse_word = true;
         i += 1;
     }
-    let first = read_number(toks, i)?;
+    let mut first = read_number(toks, i)?;
 
     // A shared name ("Corinthians 5") does not say which book.
     let book = b.book?;
 
     // Abbreviations and common words need a digit or a chapter/verse word to be trusted.
     if (b.abbrev_only || b.common_word) && !first.digits && !saw_chapter_word && !saw_verse_word {
-        return None;
+        if b.abbrev_only || !spoken_as_book(opts, toks, bi, book, first) {
+            return None;
+        }
+        conf -= 0.1;
+        notes.push("book name that is also a word");
     }
     // An abbreviation may be followed by a period ("Matt. 5:9").
     let mut after = b.end;
@@ -1055,6 +1187,15 @@ pub(crate) fn parse_explicit(
     let chapters = vers.chapter_count(book) as u16;
     if chapters == 0 {
         return None;
+    }
+    // "Psalm one thirty nine" is Psalm 139: Psalm 1 has no verse 39.
+    if book == PSALMS && first.value == 1 && !first.digits && !first.ordinal && !saw_verse_word {
+        if let Some(m) = read_number(toks, first.next)
+            .filter(|m| !m.digits && !m.ordinal && (10..=50).contains(&m.value))
+        {
+            first.value = 100 + m.value;
+            first.next = m.next;
+        }
     }
 
     let mut chapter: u16;

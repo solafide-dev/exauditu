@@ -1,0 +1,10 @@
+# The speech library for Windows is built against the static C runtime, so the program is
+# too. It also means a computer needs no Visual C++ package installed first.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# On Linux the speech library, sherpa-onnx, is built with the older layout of C++ strings.
+# whisper.cpp must be built the same way: with both in one program, code they share is
+# mixed up and the program stops at once. Other systems pay no attention to this.
+[env]
+CXXFLAGS = "-D_GLIBCXX_USE_CXX11_ABI=0"

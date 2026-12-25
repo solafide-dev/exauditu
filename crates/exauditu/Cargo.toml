@@ -1,0 +1,18 @@
+[package]
+name = "exauditu"
+description = "ExAuditu: listens to live audio, writes down what is said, and finds Bible references in it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# Add the Whisper engine, on the graphics card. See the README for what building it needs.
+whisper = ["exauditu-speech/whisper"]
+
+[dependencies]
+exauditu-speech = { path = "../exauditu-speech" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+ctrlc = { version = "3", features = ["termination"] }
+serde_json = "1"

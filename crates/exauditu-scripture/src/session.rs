@@ -150,7 +150,7 @@ pub struct Session {
 }
 
 /// "The psalmist says in verse 3" names the book as well as "Psalms" does.
-const PSALMS: usize = 18;
+pub(crate) const PSALMS: usize = 18;
 /// Like the Psalms, often spoken of as a whole; it says nothing of the passage in use.
 const PROVERBS: usize = 19;
 
@@ -193,6 +193,43 @@ impl Session {
     /// and when the sermon is over. The session can go on afterwards.
     pub fn flush(&mut self) -> Vec<Reference> {
         self.settle(true)
+    }
+
+    /// What the words held so far would give if nothing more were said, without settling
+    /// anything: "John three" is John 3 until "sixteen" follows. `tail` is words not yet
+    /// pushed, for example the ones a speech engine may still change.
+    ///
+    /// Live use: show these at once, and replace them with what [`Session::push`] or
+    /// [`Session::flush`] returns for the same place ([`Reference::start`]).
+    pub fn preview(&mut self, tail: Option<&TimedSegment>) -> Vec<Reference> {
+        let (toks, text) = (self.toks.len(), self.text.len());
+        if let Some(tail) = tail {
+            self.add(&tail.text, Some(tail.start));
+        }
+        let mut out = Vec::new();
+        let all = std::mem::take(&mut self.toks);
+        let view = Toks::new(&all);
+        let mut i = self.at;
+        while i < all.len() {
+            let book = match_book(&view, i);
+            let found = match &book {
+                Some(b) => parse_explicit(&self.opts, &self.text, &view, self.times[i], i, b),
+                None => self.continuation(&view, i).map(|(r, next, _)| (r, next)),
+            };
+            i = match (found, book) {
+                (Some((r, next)), _) => {
+                    out.push(r);
+                    next
+                }
+                (None, Some(b)) => b.end,
+                (None, None) => i + 1,
+            };
+        }
+        self.toks = all;
+        self.toks.truncate(toks);
+        self.times.truncate(toks);
+        self.text.truncate(text);
+        out
     }
 
     /// Everything pushed so far, each piece on its own line. [`Reference::start`] and

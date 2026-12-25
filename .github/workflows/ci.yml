@@ -22,11 +22,84 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # Sound inputs on Linux. Windows and macOS have what they need.
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev ffmpeg
+      - name: Fetch the speech library and check it
+        shell: bash
+        run: scripts/fetch-sherpa-onnx.sh
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --workspace
+      - name: Test a stream that drops, with ffmpeg
+        if: runner.os == 'Linux'
+        run: cargo test -p exauditu-speech --lib -- --ignored
       - name: Build
         run: cargo build --workspace --release
+      # Loads the whole program, with the speech library in it.
+      - name: Run
+        shell: bash
+        run: |
+          ./target/release/exauditu --version
+          ./target/release/exauditu models
+      # A copy to try on a Windows computer that has no Rust.
+      - name: Gather the program for Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir exauditu
+          cp -r target/release/exauditu.exe LICENSE NOTICE licenses exauditu/
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: exauditu-windows
+          path: exauditu
+
+  whisper:
+    name: Whisper engine (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libvulkan-dev glslc spirv-headers libclang-dev
+      - name: Install the Vulkan SDK
+        if: runner.os == 'Windows'
+        uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: 1.4.309.0
+          cache: true
+      - name: Fetch the speech library and check it
+        shell: bash
+        run: scripts/fetch-sherpa-onnx.sh
+      - name: Clippy
+        run: cargo clippy -p exauditu --features whisper --all-targets -- -D warnings
+      - name: Build
+        run: cargo build -p exauditu --features whisper --release
+      - name: Gather the program for Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir exauditu
+          cp -r target/release/exauditu.exe LICENSE NOTICE licenses exauditu/
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: exauditu-windows-whisper
+          path: exauditu

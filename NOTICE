@@ -45,3 +45,51 @@ ExAuditu includes the text of the Berean Standard Bible (BSB):
 
 The Berean Standard Bible was dedicated to the public domain on April 30, 2023
 by its publisher. Terms: https://berean.bible/terms.htm
+
+----------------------------------------------------------------
+
+Speech models. ExAuditu downloads these to the computer when they are first
+needed; none is in this repository. Each is kept with its licence and notice.
+
+NVIDIA Nemotron Speech Streaming English 0.6B
+
+  Licensed by NVIDIA Corporation under the NVIDIA Open Model License
+
+  Source:   https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b
+  Fetched:  the int8, 560 ms conversion by the sherpa-onnx project
+  Licence:  licenses/nvidia-open-model-license.txt
+
+Streaming Zipformer for English (2023), from the icefall project (k2-fsa)
+
+  Source:   https://huggingface.co/marcoyang/icefall-libri-giga-pruned-transducer-stateless7-streaming-2023-04-04
+  Fetched:  the int8 conversion by the sherpa-onnx project
+  Licence:  Apache License 2.0, licenses/apache-2.0.txt
+
+OpenAI Whisper large-v3-turbo (only for the Whisper engine)
+
+  Copyright (c) 2022 OpenAI
+  Source:   https://huggingface.co/openai/whisper-large-v3-turbo
+  Fetched:  the q5_0 conversion by the whisper.cpp project
+  Licence:  MIT License, licenses/whisper-mit.txt
+
+Silero VAD (only for the Whisper engine)
+
+  Copyright (c) 2020-present Silero Team
+  Source:   https://github.com/snakers4/silero-vad
+  Licence:  MIT License, licenses/silero-vad-mit.txt
+
+----------------------------------------------------------------
+
+Libraries built into the program:
+
+  sherpa-onnx (Apache License 2.0), https://github.com/k2-fsa/sherpa-onnx,
+    with the k2-fsa and Kaldi libraries it is made of (Apache License 2.0),
+    ONNX Runtime (MIT License, Copyright (c) Microsoft Corporation),
+    KISS FFT (BSD 3-Clause, Copyright (c) 2003-2010 Mark Borgerding) and
+    utf8proc (MIT License)
+  whisper.cpp (MIT License, Copyright (c) 2023-2026 The ggml authors),
+    https://github.com/ggml-org/whisper.cpp, only with the Whisper engine
+  Symphonia (Mozilla Public License 2.0),
+    https://github.com/pdeljanov/Symphonia, unmodified, for reading sound files
+
+The other Rust libraries are listed in Cargo.lock.

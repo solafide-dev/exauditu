@@ -438,3 +438,29 @@ fn a_book_named_twice_in_passing_changes_nothing() {
     ]);
     assert_eq!(first, "Romans 3");
 }
+
+#[test]
+fn a_preview_shows_a_reference_early_and_settles_nothing() {
+    let piece = |start: f64, text: &str| TimedSegment {
+        start,
+        text: text.to_string(),
+    };
+    let names = |found: Vec<Reference>| -> Vec<(String, usize)> {
+        found.into_iter().map(|r| (r.reference, r.start)).collect()
+    };
+    let detector = Detector::default();
+    let mut session = detector.session();
+    assert!(session.push(&piece(0.0, "John")).is_empty());
+    assert!(session.push(&piece(0.4, "three")).is_empty());
+    assert_eq!(names(session.preview(None)), [("John 3".to_string(), 0)]);
+    let tail = piece(0.8, "sixteen");
+    assert_eq!(
+        names(session.preview(Some(&tail))),
+        [("John 3:16".to_string(), 0)]
+    );
+    // The preview left no trace.
+    assert_eq!(names(session.preview(None)), [("John 3".to_string(), 0)]);
+    session.push(&tail);
+    let found = session.push(&piece(1.2, "says"));
+    assert_eq!(names(found), [("John 3:16".to_string(), 0)]);
+}

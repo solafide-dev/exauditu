@@ -66,6 +66,45 @@ fn spoken_references() {
     );
 }
 
+/// Some speech engines write every number as a word.
+#[test]
+fn numbers_written_as_words() {
+    assert_eq!(
+        refs("we read one Samuel twenty eight today"),
+        ["1 Samuel 28"]
+    );
+    assert_eq!(
+        refs("in two Timothy chapter three verse sixteen"),
+        ["2 Timothy 3:16"]
+    );
+    assert_eq!(refs("open Psalm one hundred two"), ["Psalm 102"]);
+    assert_eq!(refs("open Psalm one oh two verse four"), ["Psalm 102:4"]);
+    assert_eq!(refs("open Psalm one thirty nine"), ["Psalm 139"]);
+    assert_eq!(refs("open Psalm one verse three"), ["Psalm 1:3"]);
+    assert_eq!(refs("Acts two thirty nine says"), ["Acts 2:39"]);
+    assert_eq!(refs("this morning I read Mark four again"), ["Mark 4"]);
+    // An engine that writes no capitals.
+    assert_eq!(refs("and acts two thirty nine says"), ["Acts 2:39"]);
+    assert_eq!(refs("we saw in mark four that"), ["Mark 4"]);
+}
+
+#[test]
+fn numbers_written_as_words_invent_nothing() {
+    for text in [
+        "He aimed at a distant mark. One arrow fell short.",
+        "he aimed at a distant mark one arrow fell short",
+        "Mark one thing down on your list.",
+        "I told Mark two things about it.",
+        "there was only one John the crowd wanted",
+        "the two Peter sent were late",
+        "add numbers one to ten together",
+        "he had a job two miles away",
+        "one man acts two others watch",
+    ] {
+        assert_eq!(refs(text), Vec::<String>::new(), "{text}");
+    }
+}
+
 #[test]
 fn variants_and_transcription_quirks() {
     assert_eq!(refs("Revelations 1-9-20"), ["Revelation 1:9-20"]);

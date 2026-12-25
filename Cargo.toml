@@ -1,6 +1,11 @@
 [workspace]
 resolver = "2"
-members = ["crates/exauditu-scripture", "crates/exauditu-eval"]
+members = [
+    "crates/exauditu",
+    "crates/exauditu-eval",
+    "crates/exauditu-scripture",
+    "crates/exauditu-speech",
+]
 
 [workspace.package]
 version = "0.1.0"

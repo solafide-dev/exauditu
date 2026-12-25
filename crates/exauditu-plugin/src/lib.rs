@@ -23,6 +23,11 @@ pub trait Plugin: Send {
     fn on_next(&mut self, _begun: &str) -> Vec<Detection> {
         Vec::new()
     }
+    /// A short pause, about half a second before `flush` is called for it. Return what is
+    /// complete already, if anything. This too only makes a plugin quicker.
+    fn on_short_pause(&mut self) -> Vec<Detection> {
+        Vec::new()
+    }
     /// A long pause, or listening stopped: report anything held back.
     fn flush(&mut self) -> Vec<Detection>;
     /// A new session: forget everything.

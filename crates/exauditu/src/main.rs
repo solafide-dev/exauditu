@@ -351,6 +351,7 @@ fn listen(args: Listen) -> Result<()> {
                 end: p.end,
             }),
             What::Next(begun) => hub.on_next(begun),
+            What::ShortPause => hub.on_short_pause(),
             What::Pause => hub.flush(),
             // Told when the last action is over too.
             What::Stopped => {

@@ -237,6 +237,11 @@ impl Hub {
         self.inner.ask_plugins(|p| p.on_next(begun));
     }
 
+    /// The speaker has paused for a moment. A plugin may have something that is complete.
+    pub fn on_short_pause(&self) {
+        self.inner.ask_plugins(|p| p.on_short_pause());
+    }
+
     /// The speaker has paused: settle what the plugins hold back.
     pub fn flush(&self) {
         self.inner.save(|log, _| log.pause());

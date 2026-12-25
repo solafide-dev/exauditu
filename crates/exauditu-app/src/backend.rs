@@ -342,6 +342,10 @@ impl Program {
                     })
                 }
                 What::Next(begun) => self.hub.on_next(&begun),
+                What::ShortPause => {
+                    guess.short_pause();
+                    self.hub.on_short_pause()
+                }
                 What::Pause => {
                     guess.pause();
                     self.hub.flush()

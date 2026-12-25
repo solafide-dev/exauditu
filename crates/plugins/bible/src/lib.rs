@@ -390,6 +390,11 @@ impl Plugin for BiblePlugin {
         self.detections(found)
     }
 
+    fn on_short_pause(&mut self) -> Vec<Detection> {
+        let found = self.session.flush_verse();
+        self.detections(found)
+    }
+
     fn flush(&mut self) -> Vec<Detection> {
         let found = self.session.flush();
         self.detections(found)
@@ -460,6 +465,52 @@ mod tests {
         assert_eq!(p.on_next("David"), []);
         assert_eq!(p.on_text(&piece("David says", 2.0)), []);
         assert_eq!(p.flush(), []);
+    }
+
+    #[test]
+    fn a_short_pause_is_enough_once_a_verse_is_named() {
+        let mut p = BiblePlugin::default();
+        let piece = Piece {
+            text: "Turn to John three sixteen".into(),
+            start: 0.0,
+            end: 1.0,
+        };
+        assert_eq!(p.on_text(&piece), []);
+        let d = p.on_short_pause();
+        assert_eq!((d.len(), d[0].summary.as_str()), (1, "John 3:16"));
+        assert_eq!(p.flush(), []);
+    }
+
+    #[test]
+    fn a_chapter_alone_waits_for_the_long_pause() {
+        let mut p = BiblePlugin::default();
+        let piece = |text: &str, start| Piece {
+            text: text.into(),
+            start,
+            end: start + 1.0,
+        };
+        p.on_text(&piece("Turn to John three", 0.0));
+        assert_eq!(p.on_short_pause(), []);
+        // The verse comes after a breath, and there is no "John 3" before it.
+        assert_eq!(p.on_text(&piece("sixteen", 3.2)), []);
+        let d = p.on_short_pause();
+        assert_eq!((d.len(), d[0].summary.as_str()), (1, "John 3:16"));
+        // With nothing after it, the chapter is what was meant.
+        p.reset();
+        p.on_text(&piece("Turn to John three", 0.0));
+        assert_eq!(p.on_short_pause(), []);
+        assert_eq!(p.flush()[0].summary, "John 3");
+        // Nor is it over while the words say that more is to come.
+        for more in ["through", "to", "and", ","] {
+            p.reset();
+            assert_eq!(
+                p.on_text(&piece(&format!("John three sixteen {more}"), 0.0)),
+                [],
+                "{more}"
+            );
+            assert_eq!(p.on_short_pause(), [], "{more}");
+            assert_eq!(p.flush()[0].summary, "John 3:16", "{more}");
+        }
     }
 
     #[test]

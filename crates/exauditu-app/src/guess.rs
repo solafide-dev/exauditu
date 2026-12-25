@@ -83,6 +83,12 @@ impl Guess {
         }
     }
 
+    pub fn short_pause(&mut self) {
+        if let Some(s) = &mut self.session {
+            s.flush_verse();
+        }
+    }
+
     pub fn pause(&mut self) {
         if let Some(s) = &mut self.session {
             s.flush();

@@ -242,4 +242,4 @@ Each of these has `at`, the time by the clock on the wall. They are the same lin
 | `no_action` | True when nothing fires and nothing waits |
 | `ok`, `result`, `reply`, `ms` | For an `action`: whether it worked, one line on how, what came back, and how many milliseconds it took |
 
-A detection is given once and is not corrected. It comes when the words after it are heard, or after a pause of 2.5 seconds.
+A detection is given once and is not corrected. It comes when the words after it are heard, or after a pause: 2 seconds when a verse was named, and 2.5 when only a chapter was, because the verse may still come.

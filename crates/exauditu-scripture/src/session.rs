@@ -195,6 +195,26 @@ impl Session {
         self.settle(true, self.toks.len())
     }
 
+    /// A short pause: settle what is held if it is complete, which a chapter alone is not
+    /// ("John three", and after a breath "sixteen"). Complete is: every passage held names a
+    /// verse, and nothing after it may go on with it, as "through" would. Otherwise nothing
+    /// changes, and [`Session::flush`] settles it if the pause goes on.
+    pub fn flush_verse(&mut self) -> Vec<Reference> {
+        let held = self.preview(None);
+        let complete = held.iter().all(|r| r.start_point.verse.is_some())
+            && held.last().is_some_and(|last| {
+                let after = self.toks.iter().filter(|t| t.start >= last.end);
+                after
+                    .clone()
+                    .all(|t| matches!(t.kind, TK::Punct('.' | '?' | '!')))
+            });
+        if complete {
+            self.flush()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// The next word has begun, but a speech engine may still add to it. Returns what that
     /// already makes certain: after "John three sixteen", "say" is enough, whether it
     /// becomes "says" or not. Push the word when it is whole, as always. The answers are the

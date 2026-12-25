@@ -38,7 +38,7 @@ With **Choose for me**, ExAuditu makes that change by itself. [Speech engines](s
 
 - **Was it named?** ExAuditu hears "John three sixteen". It does not recognize a verse read aloud without saying where it is from.
 - **Is it in the transcript?** If the words came out wrong there, see [The words are wrong](#the-words-are-wrong).
-- **Is it only a little late?** A passage is reported when the words after it are heard, or after a pause of two and a half seconds. Until then the window shows it only as a guess, beside **Hearing**.
+- **Is it only a little late?** A passage is reported when the words after it are heard, or after a pause of about two seconds. Until then the window shows it only as a guess, beside **Hearing**.
 - **The wrong passage for "verse 17"?** ExAuditu works out which passage is meant, and can be mistaken. An action that waits for a click lets you choose. See [the Bible plugin](bible-plugin.md#when-only-verse-17-is-said).
 
 ## A phrase was not noticed

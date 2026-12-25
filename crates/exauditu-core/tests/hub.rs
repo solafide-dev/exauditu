@@ -411,7 +411,7 @@ fn waiting_for_a_click() {
         (w.alternatives.as_slice(), w.actions.len()),
         (&["second".to_string()][..], 2)
     );
-    assert_eq!(rig.hub.waiting(), [w.clone()]);
+    assert_eq!(rig.hub.waiting(), std::slice::from_ref(&w));
     // Said again, it does not wait twice.
     assert_eq!(
         rig.does("first@0.7", 20.0),

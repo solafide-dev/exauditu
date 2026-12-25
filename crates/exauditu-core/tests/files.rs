@@ -134,7 +134,10 @@ fn adding_and_removing_leaves_the_rest() {
     assert!(now.contains("engine = \"auto\"\n# threads = 4\n"), "{now}");
     let again = Hub::open(r.file.clone(), None, |_| {}).unwrap();
     assert_eq!(again.settings(), hub.settings());
-    assert_eq!(again.settings().plugins["phrases"].actions, [new.clone()]);
+    assert_eq!(
+        again.settings().plugins["phrases"].actions,
+        std::slice::from_ref(&new)
+    );
     assert_eq!(again.settings().log.keep_days, 7);
     assert!(hub
         .save_action("phrases", None, &new)

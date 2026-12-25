@@ -40,11 +40,12 @@ impl Words {
             while i < chars.len() {
                 let c = chars[i];
                 let next = chars.get(i + 1);
+                // Marks inside a word or a number, which are left out: "let's", "1,000".
+                let inside = is_apostrophe(c) && next.is_some_and(|n| n.is_alphanumeric())
+                    || c == ',' && chars[i - 1].is_ascii_digit() && thousands(&chars[i + 1..]);
                 if c.is_alphanumeric() {
                     plain.extend(c.to_lowercase());
-                } else if is_apostrophe(c) && next.is_some_and(|n| n.is_alphanumeric()) {
-                } else if c == ',' && chars[i - 1].is_ascii_digit() && thousands(&chars[i + 1..]) {
-                } else {
+                } else if !inside {
                     break;
                 }
                 i += 1;

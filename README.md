@@ -20,9 +20,16 @@ The name comes from Romans 10:17 in the Vulgate, *fides ex auditu*, "faith comes
 
 ## Get it
 
-There is no release to download yet. Until there is, you can [build it yourself](#building-it-yourself).
+Download the installer for your computer from the [releases page](https://github.com/solafide-dev/exauditu/releases). There is one installer for each system, with the window, the `exauditu` command and everything they need.
 
-When there is one, it will be on the [releases page](https://github.com/solafide-dev/exauditu/releases): one installer for each system, with the window, the `exauditu` command and everything they need.
+| System | Download |
+| --- | --- |
+| Windows | `ExAuditu_…_x64-setup.exe` |
+| Mac with Apple silicon | `ExAuditu_…_aarch64.dmg` |
+| Mac with an Intel processor | `ExAuditu_…_x64.dmg` |
+| Linux | `ExAuditu_…_amd64.deb`, `.rpm` or `.AppImage` |
+
+The releases so far are pre-releases, and the installers are not code-signed, so your system may warn you the first time. The release notes say how to open it all the same, and [Getting started](docs/getting-started.md) goes on from there.
 
 ## The window
 

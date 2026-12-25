@@ -37,14 +37,16 @@ SOFTWARE.
 
 ----------------------------------------------------------------
 
-ExAuditu includes the text of the Berean Standard Bible (BSB):
+The words of the Bible come from Scriptorium, which is built into the program:
 
-  File:    crates/exauditu-scripture/data/bsb.txt
-  Source:  https://bereanbible.com/bsb.txt
-  Script:  scripts/generate-bsb.py
+  Scriptorium (MIT License, Copyright (c) 2026 the Sola Fide contributors),
+    https://github.com/solafide-dev/scriptorium
 
-The Berean Standard Bible was dedicated to the public domain on April 30, 2023
-by its publisher. Terms: https://berean.bible/terms.htm
+It carries the Berean Standard Bible (BSB). The Holy Bible, Berean Standard
+Bible, BSB is produced in cooperation with Bible Hub, Discovery Bible,
+OpenBible.com, and the Berean Bible Translation Committee. This text of God's
+Word has been dedicated to the public domain.
+Terms: https://berean.bible/terms.htm
 
 ----------------------------------------------------------------
 

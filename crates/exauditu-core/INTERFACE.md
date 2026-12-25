@@ -21,7 +21,7 @@ let hub = Hub::open(paths::settings_file()?, Some(paths::data_dir()?), |event: &
 hub.start_session()?;                          // Start was pressed: forget, and open a new log
 hub.on_text(&Piece { text: "Turn to John 3:16.".into(), start: 1.0, end: 3.2 });
 hub.flush();                                   // at a pause of about 2.5 s
-hub.end_session();                             // Stop was pressed: flushes, closes the log
+hub.end_session();                             // Stop was pressed: flushes. Results still to come go in this log.
 ```
 
 `Hub` is `Send + Sync`, and every method takes `&self`: put it in an `Arc`. The callback is called from several threads, one event at a time, never while the hub holds a lock, so it may call the hub. Keep it quick, or send the event to a channel.
@@ -175,7 +175,7 @@ pub struct Action {
 
 `Action::default()` is a new action as a form should first show it. In JSON to the hub any key may be left out; an unknown key is an error. In JSON from the hub, keys at their default are left out, except `name`, `type`, `fire` and `confidence`.
 
-`{{name}}` works in `url` (after the host), `headers`, `body` and `args`. Not in `program`, `folder` or the host.
+`{{name}}` works in `url` (after the host), `headers`, `body` and `args`. Not in `program`, `folder` or the host. They are refused too in the arguments of a shell that would read them as commands (`sh -c`, `cmd`, a `.bat` file, `powershell` without `-File`). `check_action` says so in words for the user.
 
 The file has the shape of the design (`[plugins.bible]`, `[[plugins.bible.actions]]`, `[[plugins.phrases.triggers]]`, `[log]`). For a section that is not ours, such as `[audio]`, change the file with this, so that two writers cannot undo one another:
 
@@ -184,7 +184,7 @@ pub fn settings_file::edit(path: &Path, change: impl FnOnce(&mut toml_edit::Docu
 ```
 
 ```rust
-pub struct Problem { pub plugin: String, pub action: Option<String>, pub text: String }
+pub struct Problem { pub plugin: String /* "" when about the whole file or the log */, pub action: Option<String>, pub text: String }
 ```
 
 An action with a problem is kept in the file and not fired. A plugin whose settings cannot be used goes on with the last that could; if there were none, it does not run.
@@ -246,7 +246,7 @@ pub enum What { Detection(Found), Waiting(Waiting), WaitingEnded(WaitingEnded), 
 | --- | --- |
 | `detection` | The detection's `id`, or left out for a test |
 | `kind` | `webhook`, `api` or `command` |
-| `ok`, `result` | Whether it worked, and one line on it: `200 OK`, `exit 0`, or what went wrong |
+| `ok`, `result` | Whether it worked, and one line on it: `200 OK`, `exit 0`, or what went wrong. An address that answers "moved" (3xx) counts as failed, and says where to. |
 | `reply` | What came back: the answer's body, or what the program printed. At most 2,000 characters. |
 | `ms` | How long it took, in milliseconds |
 

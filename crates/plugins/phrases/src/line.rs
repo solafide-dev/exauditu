@@ -54,7 +54,9 @@ impl Line {
         let mut items = Vec::new();
         let mut rest = text;
         while !rest.is_empty() {
-            let (plain, after) = rest.split_once('{').map_or((rest, None), |(p, a)| (p, Some(a)));
+            let (plain, after) = rest
+                .split_once('{')
+                .map_or((rest, None), |(p, a)| (p, Some(a)));
             if plain.contains('}') {
                 return Err(format!("\"{text}\" has a }} with no {{ before it"));
             }
@@ -97,7 +99,8 @@ impl Line {
                     ))
                 }
             };
-            if matches!(item, Item::SomeWords(_)) && matches!(items.last(), Some(Item::SomeWords(_)))
+            if matches!(item, Item::SomeWords(_))
+                && matches!(items.last(), Some(Item::SomeWords(_)))
             {
                 return Err(format!(
                     "in \"{text}\", put a word between the two details, to tell where one ends"

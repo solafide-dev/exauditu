@@ -265,3 +265,8 @@ impl Settings {
         serde_json::from_value(serde_json::Value::Object(self.0.clone())).map_err(|e| e.to_string())
     }
 }
+
+/// The example in the guide has to work.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/writing-a-plugin.md")]
+struct Guide;

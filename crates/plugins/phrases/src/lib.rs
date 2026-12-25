@@ -77,7 +77,9 @@ fn trigger(s: &TriggerSettings) -> Result<Trigger, String> {
     }
     let wrong = |e: String| format!("the trigger \"{name}\": {e}");
     if !(0.0..=86400.0).contains(&s.quiet) {
-        return Err(wrong("the quiet time must be from 0 to 86400 seconds".into()));
+        return Err(wrong(
+            "the quiet time must be from 0 to 86400 seconds".into(),
+        ));
     }
     let ear = match (s.listen.is_empty(), s.regex.is_empty()) {
         (true, true) => return Err(wrong("it needs at least one line to listen for".into())),
@@ -269,7 +271,14 @@ fn detection(trigger: &str, h: Heard, declared: &[(String, FieldKind)]) -> Detec
         let text = declared
             .iter()
             .any(|d| d.0 == name && d.1 == FieldKind::Text);
-        fields.set(name, if text { value.to_string().into() } else { value });
+        fields.set(
+            name,
+            if text {
+                value.to_string().into()
+            } else {
+                value
+            },
+        );
     }
     Detection {
         kind: "phrase".into(),
@@ -296,7 +305,8 @@ impl Plugin for PhrasesPlugin {
                 FieldKind::Number => 342.0.into(),
                 _ => "John Smith".into(),
             };
-            let description = "A detail named in a trigger. Left out when another trigger was heard.";
+            let description =
+                "A detail named in a trigger. Left out when another trigger was heard.";
             fields.push(FieldInfo::new(name, description, example).optional());
         }
         let example = Heard {
@@ -308,16 +318,15 @@ impl Plugin for PhrasesPlugin {
             start: 0.0,
             end: 0.0,
         };
-        let setting = |name: &str, title: &str, description: &str, kind, default, example| {
-            SettingInfo {
+        let setting =
+            |name: &str, title: &str, description: &str, kind, default, example| SettingInfo {
                 name: name.into(),
                 title: title.into(),
                 description: description.into(),
                 kind,
                 default,
                 example,
-            }
-        };
+            };
         PluginInfo {
             name: "phrases".into(),
             title: "Phrases".into(),
@@ -352,11 +361,12 @@ impl Plugin for PhrasesPlugin {
             if triggers.iter().any(|o| o.name == t.name) {
                 return Err(format!("two triggers are called \"{}\"", t.name));
             }
-            let mut add = |name: &str, kind: FieldKind| match details.iter_mut().find(|d| d.0 == name) {
-                Some(d) if d.1 != kind => d.1 = FieldKind::Text,
-                Some(_) => {}
-                None => details.push((name.into(), kind)),
-            };
+            let mut add =
+                |name: &str, kind: FieldKind| match details.iter_mut().find(|d| d.0 == name) {
+                    Some(d) if d.1 != kind => d.1 = FieldKind::Text,
+                    Some(_) => {}
+                    None => details.push((name.into(), kind)),
+                };
             // Listen from here on: what was said before is not looked at again.
             match &mut t.ear {
                 Ear::Lines(lines, at) => {
@@ -470,11 +480,18 @@ mod tests {
             &["hymn number three", "forty two", "in the red book"],
             &["hymn", "number", "three four two"],
         ] {
-            assert_eq!(one("hymn number {number}", said), ["t · number 342"], "{said:?}");
+            assert_eq!(
+                one("hymn number {number}", said),
+                ["t · number 342"],
+                "{said:?}"
+            );
         }
         assert!(one("hymn number {number}", &["hymn number unknown"]).is_empty());
         assert_eq!(
-            one("page {page:number} verse {verse:number}", &["page 12, verse four now"]),
+            one(
+                "page {page:number} verse {verse:number}",
+                &["page 12, verse four now"]
+            ),
             ["t · page 12 · verse 4"]
         );
     }
@@ -490,17 +507,28 @@ mod tests {
     #[test]
     fn words() {
         let line = "please welcome {name:words}";
-        assert_eq!(one(line, &["Please welcome John Smith. He is"]), ["t · name John Smith"]);
-        assert_eq!(one(line, &["please welcome John", "O'Neil, our guest"]), ["t · name John O'Neil"]);
+        assert_eq!(
+            one(line, &["Please welcome John Smith. He is"]),
+            ["t · name John Smith"]
+        );
+        assert_eq!(
+            one(line, &["please welcome John", "O'Neil, our guest"]),
+            ["t · name John O'Neil"]
+        );
         assert_eq!(one(line, &["please welcome Ann"]), ["t · name Ann"]);
         let line = "welcome {name:words} to the stage";
-        assert_eq!(one(line, &["welcome Ann", "Lee to", "the stage now"]), ["t · name Ann Lee"]);
+        assert_eq!(
+            one(line, &["welcome Ann", "Lee to", "the stage now"]),
+            ["t · name Ann Lee"]
+        );
         assert!(one(line, &["welcome Ann. We go to the stage"]).is_empty());
     }
 
     #[test]
     fn fields_and_times() {
-        let mut p = plugin(json!([{"name": "hymn", "listen": ["song {number}", "hymn {number} by {who:words}"]}]));
+        let mut p = plugin(
+            json!([{"name": "hymn", "listen": ["song {number}", "hymn {number} by {who:words}"]}]),
+        );
         let d = p.on_text(&Piece {
             text: "Hymn 12 by Ann Lee, everyone".into(),
             start: 3.0,
@@ -521,7 +549,10 @@ mod tests {
     fn quiet_time() {
         let mut p = plugin(json!([{"name": "t", "listen": ["hymn {number}"], "quiet": 3}]));
         let said = ["hymn 5.", "hymn 5.", "hymn 6.", "yes", "hymn 5."];
-        assert_eq!(hear(&mut p, &said), ["t · number 5", "t · number 6", "t · number 5"]);
+        assert_eq!(
+            hear(&mut p, &said),
+            ["t · number 5", "t · number 6", "t · number 5"]
+        );
         // A new session starts afresh.
         p.reset();
         assert_eq!(hear(&mut p, &["hymn 5."]).len(), 1);
@@ -530,10 +561,16 @@ mod tests {
     #[test]
     fn regular_expressions() {
         let mut p = plugin(json!([{"name": "t", "regex": r"psalm\s+(?P<psalm>\d+)"}]));
-        assert_eq!(hear(&mut p, &["Read PSALM", "23 now", "psalm 1"]), ["t · psalm 23", "t · psalm 1"]);
+        assert_eq!(
+            hear(&mut p, &["Read PSALM", "23 now", "psalm 1"]),
+            ["t · psalm 23", "t · psalm 1"]
+        );
         // It goes on working when what was said long ago has been let go.
         let long = "word ".repeat(300);
-        let said: Vec<&str> = (0..20).map(|_| long.as_str()).chain(["psalm 9 it is"]).collect();
+        let said: Vec<&str> = (0..20)
+            .map(|_| long.as_str())
+            .chain(["psalm 9 it is"])
+            .collect();
         p.reset();
         assert_eq!(hear(&mut p, &said), ["t · psalm 9"]);
     }
@@ -544,14 +581,29 @@ mod tests {
         for (bad, says) in [
             (json!([{"listen": ["a"]}]), "no name"),
             (json!([{"name": "x"}]), "at least one line"),
-            (json!([{"name": "x", "listen": ["a {b}"]}]), "{b:words} or {b:number}"),
+            (
+                json!([{"name": "x", "listen": ["a {b}"]}]),
+                "{b:words} or {b:number}",
+            ),
             (json!([{"name": "x", "listen": ["a {b"]}]), "no }"),
-            (json!([{"name": "x", "listen": ["{b:words}"]}]), "at least one word"),
-            (json!([{"name": "x", "listen": ["say {heard:words}"]}]), "has already"),
+            (
+                json!([{"name": "x", "listen": ["{b:words}"]}]),
+                "at least one word",
+            ),
+            (
+                json!([{"name": "x", "listen": ["say {heard:words}"]}]),
+                "has already",
+            ),
             (json!([{"name": "x", "regex": "("}]), "mistake"),
             (json!([{"name": "x", "regex": "a*"}]), "silence"),
-            (json!([{"name": "x", "listen": ["a"], "regex": "a"}]), "one or the other"),
-            (json!([{"name": "x", "listen": ["a"]}, {"name": "x", "listen": ["b"]}]), "two triggers"),
+            (
+                json!([{"name": "x", "listen": ["a"], "regex": "a"}]),
+                "one or the other",
+            ),
+            (
+                json!([{"name": "x", "listen": ["a"]}, {"name": "x", "listen": ["b"]}]),
+                "two triggers",
+            ),
             (json!([{"name": "x", "lisen": ["a"]}]), "lisen"),
         ] {
             let e = set(&mut p, bad.clone()).unwrap_err();

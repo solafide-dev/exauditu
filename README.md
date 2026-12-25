@@ -216,7 +216,7 @@ A preacher names a passage once and then says only "verse 11", often after a det
 - **The next and the previous chapter** are counted from the main passage, for that mention only.
 - **A verse a passage does not have** goes to the likeliest earlier passage that has it.
 
-To hear a passage being read, the words spoken are compared with the text of the passages already named, in the [Berean Standard Bible](https://berean.bible) (public domain). The comparison is loose, so the preacher may read from another translation. The library works without the text; the `bsb` feature builds it in.
+To hear a passage being read, the words spoken are compared with the text of the passages already named, in the [Berean Standard Bible](https://berean.bible) (public domain). The comparison is loose, so the preacher may read from another translation. The text comes from [Scriptorium](https://github.com/solafide-dev/scriptorium), which carries that Bible and reads others. The library works without the text; the `bsb` feature builds it in.
 
 In JSON, `alternatives` is a list of up to two other references, the likeliest first. It is left out when there are none.
 
@@ -350,19 +350,18 @@ python3 scripts/generate-versification.py
 
 This fetches the pinned `sillsdev/libpalaso` UBS/Paratext `.vrs.txt` files and regenerates `crates/exauditu-scripture/src/versification.rs`. Pass `--from-dir <path>` to regenerate offline from local `.vrs.txt` files.
 
-```bash
-python3 scripts/generate-bsb.py
-```
-
-This downloads the Berean Standard Bible from its publisher and writes `crates/exauditu-scripture/data/bsb.txt`. Pass `--from-json <path>` to write it from a ChurchKit `bsb.json` instead.
+There is no Bible text here to regenerate: it comes with Scriptorium, at the release named in `Cargo.toml`.
 
 ### Layout
 
 - `crates/exauditu`: the `exauditu` program.
 - `crates/exauditu-speech`: sound input, the speech engines and models, the choice between them, and listening.
-- `crates/exauditu-scripture`: the reference detector, versification tables and the Berean Standard Bible text.
+- `crates/exauditu-core`: the plugins put together with the actions they fire, their settings and the log of each session. Its [INTERFACE.md](crates/exauditu-core/INTERFACE.md) describes it.
+- `crates/exauditu-plugin`: what a plugin is. See [Writing a plugin](docs/writing-a-plugin.md).
+- `crates/plugins/`: the plugins, Bible and Phrases. Their details are in [docs/reference/plugins.md](docs/reference/plugins.md), and their settings in [docs/reference/settings.md](docs/reference/settings.md).
+- `crates/exauditu-scripture`: the reference detector and versification tables.
 - `crates/exauditu-eval`: the `exauditu-eval` tool, for measuring the detector.
-- `scripts/`: writes the detector's data, and fetches the speech library with a checksum.
+- `scripts/`: writes the versification tables, and fetches the speech library with a checksum.
 - `branding/` and `docs/images/`: logo, icon, and README banner.
 - `licenses/`: the licences of the speech models. `NOTICE`: everything by others that is used here.
 

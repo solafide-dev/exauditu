@@ -135,8 +135,7 @@ impl BiblePlugin {
                 let until = (c.number, v.end_number.unwrap_or(v.number));
                 let listed = extra.iter().any(|p| {
                     p.chapter == c.number
-                        && p.verse
-                            .is_some_and(|n| (v.number..=until.1).contains(&n))
+                        && p.verse.is_some_and(|n| (v.number..=until.1).contains(&n))
                 });
                 if v.number > 0 && ((until >= first && at <= last) || listed) {
                     words.push(&v.text);
@@ -289,16 +288,15 @@ impl Plugin for BiblePlugin {
             let v = example.fields.get(name).expect("the example has them all");
             FieldInfo::new(name, description, v.clone())
         };
-        let setting = |name: &str, title: &str, description: &str, kind, default, example| {
-            SettingInfo {
+        let setting =
+            |name: &str, title: &str, description: &str, kind, default, example| SettingInfo {
                 name: name.into(),
                 title: title.into(),
                 description: description.into(),
                 kind,
                 default,
                 example,
-            }
-        };
+            };
         let choice = |value: &str, title: &str| Choice {
             value: value.into(),
             title: title.into(),
@@ -347,7 +345,10 @@ impl Plugin for BiblePlugin {
                 let bible = scriptorium::open(&set.bible)
                     .map_err(|e| format!("the Bible file could not be read: {e}"))?;
                 if bible.verse_count() == 0 {
-                    return Err(format!("there are no verses in the Bible file {}", set.bible));
+                    return Err(format!(
+                        "there are no verses in the Bible file {}",
+                        set.bible
+                    ));
                 }
                 let words = BibleText::new(&bible);
                 InUse::File(Arc::new(bible), Arc::new(words))
@@ -451,7 +452,11 @@ mod tests {
         assert!(f.get("text").unwrap().to_string().ends_with("Hallelujah!"));
         // A psalm's title is a heading, not its first verse.
         let f = one(&mut p, "Look at Psalm 23, verse 1 with me");
-        assert!(f.get("text").unwrap().to_string().starts_with("The LORD is my shepherd"));
+        assert!(f
+            .get("text")
+            .unwrap()
+            .to_string()
+            .starts_with("The LORD is my shepherd"));
     }
 
     #[test]
@@ -493,8 +498,12 @@ mod tests {
         set(&mut p, json!({"versification": "vulgate"})).unwrap();
         assert_eq!(hear(&mut p, &["Psalm 9:30 it says"]).len(), 1);
 
-        assert!(set(&mut p, json!({"versification": "greek"})).unwrap_err().contains("septuagint"));
-        assert!(set(&mut p, json!({"continuation": true})).unwrap_err().contains("continuation"));
+        assert!(set(&mut p, json!({"versification": "greek"}))
+            .unwrap_err()
+            .contains("septuagint"));
+        assert!(set(&mut p, json!({"continuation": true}))
+            .unwrap_err()
+            .contains("continuation"));
         assert!(set(&mut p, json!({"bible": "/no/such/file"})).is_err());
     }
 
@@ -503,7 +512,10 @@ mod tests {
         let mut p = BiblePlugin::default();
         hear(&mut p, &["Romans 8 this morning."]);
         set(&mut p, json!({"min_confidence": 0.1})).unwrap();
-        assert_eq!(hear(&mut p, &["Look at verse 28 now."])[0].summary, "Romans 8:28");
+        assert_eq!(
+            hear(&mut p, &["Look at verse 28 now."])[0].summary,
+            "Romans 8:28"
+        );
     }
 
     #[test]
@@ -530,6 +542,9 @@ mod tests {
             assert!(info.example.fields.get(&f.name).is_some(), "{}", f.name);
         }
         assert_eq!(info.fields.len(), info.example.fields.iter().count());
-        assert_eq!(info.example.fields.get("osis"), Some(&"John.3.16-John.3.18".into()));
+        assert_eq!(
+            info.example.fields.get("osis"),
+            Some(&"John.3.16-John.3.18".into())
+        );
     }
 }

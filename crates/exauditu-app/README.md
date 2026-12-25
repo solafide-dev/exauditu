@@ -16,6 +16,6 @@ scripts/fetch-ffmpeg.sh x86_64-unknown-linux-gnu   # or your own system's name
 scripts/bundle-cli.sh
 ```
 
-Then `cargo run -p exauditu-app`. To see the window with made-up speech and plugins, `cargo run -p exauditu-app --features sample`; `EXAUDITU_THEME=dark` or `light` sets its look. That feature cannot be built in a release.
+Then `cargo run -p exauditu-app`. To try it without a microphone, choose a recording under Audio; set `EXAUDITU_HOME` to a folder to leave your own settings alone.
 
 The tests of the window's own code: `node --test crates/exauditu-app/ui-tests/words.test.js`.

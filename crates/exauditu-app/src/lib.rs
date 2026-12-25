@@ -3,10 +3,8 @@
 
 mod backend;
 
-#[cfg(all(feature = "sample", not(debug_assertions)))]
-compile_error!("the sample feature is made-up data for working on the window, not for a release");
-
-use backend::{Audio, General, Program, State as Listening};
+use backend::{General, Program, State as Listening};
+use exauditu_speech::settings::AudioSettings;
 use serde_json::Value;
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -55,11 +53,11 @@ fn enable_plugin(p: Prog, plugin: String, on: bool) -> Answer<()> {
 }
 #[tauri::command(async)]
 fn set_plugin(p: Prog, plugin: String, settings: Value) -> Answer<()> {
-    p.hub().set_plugin_settings(&plugin, settings)
+    p.set_plugin(&plugin, settings)
 }
 #[tauri::command(async)]
 fn save_action(p: Prog, plugin: String, replaces: Option<String>, action: Value) -> Answer<()> {
-    p.hub().save_action(&plugin, replaces.as_deref(), action)
+    p.save_action(&plugin, replaces.as_deref(), action)
 }
 #[tauri::command(async)]
 fn remove_action(p: Prog, plugin: String, name: String) -> Answer<()> {
@@ -67,18 +65,18 @@ fn remove_action(p: Prog, plugin: String, name: String) -> Answer<()> {
 }
 #[tauri::command(async)]
 fn test_action(p: Prog, plugin: String, action: Value) -> Answer<Value> {
-    p.hub().test_draft(&plugin, action)
+    p.test_action(&plugin, action)
 }
 #[tauri::command(async)]
 fn devices(p: Prog) -> Answer<Value> {
     serde_json::to_value(p.devices()?).map_err(|e| e.to_string())
 }
 #[tauri::command(async)]
-fn audio(p: Prog) -> Answer<Audio> {
+fn audio(p: Prog) -> Answer<AudioSettings> {
     p.audio()
 }
 #[tauri::command(async)]
-fn set_audio(p: Prog, audio: Audio) -> Answer<()> {
+fn set_audio(p: Prog, audio: AudioSettings) -> Answer<()> {
     p.set_audio(&audio)
 }
 #[tauri::command(async)]
@@ -281,7 +279,7 @@ pub fn run() {
                     let h = handle.clone();
                     let _ = handle.run_on_main_thread(move || Tray::update(&h));
                 }
-            });
+            })?;
             app.manage(program.clone());
 
             // Without a tray there is no way back to a hidden window, so it is not hidden.
@@ -302,12 +300,6 @@ pub fn run() {
                     .inner_size(980.0, 720.0)
                     .min_inner_size(420.0, 500.0)
                     .visible(!(hidden && tray));
-            #[cfg(feature = "sample")]
-            let window = window.theme(match std::env::var("EXAUDITU_THEME").as_deref() {
-                Ok("dark") => Some(tauri::Theme::Dark),
-                Ok("light") => Some(tauri::Theme::Light),
-                _ => None,
-            });
             let window = window.build()?;
             // Closing the window hides it; listening carries on. Quit from the tray.
             let w = window.clone();

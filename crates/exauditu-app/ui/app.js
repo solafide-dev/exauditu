@@ -116,6 +116,6 @@ const now = await app.try("snapshot");
 if (now) {
   app.titles = now.titles;
   now.events.forEach(take);
-  $("version").textContent = now.sample ? "sample data" : `v${now.version}`;
+  $("version").textContent = `v${now.version}`;
 }
 await show();

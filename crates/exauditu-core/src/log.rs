@@ -12,7 +12,14 @@ pub(crate) struct SessionLog {
     path: PathBuf,
     file: File,
     transcript: Option<(PathBuf, File)>,
+    /// What is being said, until there is a line of it: when it began, and the words.
+    line: Option<(f64, String)>,
 }
+
+/// A line of the transcript ends with a sentence once it is this long, and anyway at the
+/// second.
+const LINE: usize = 60;
+const LONG_LINE: usize = 300;
 
 impl SessionLog {
     /// Begin a log in the folder, and remove those that are too old.
@@ -35,6 +42,7 @@ impl SessionLog {
                         path,
                         file,
                         transcript: None,
+                        line: None,
                     })
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 100 => {}
@@ -52,7 +60,8 @@ impl SessionLog {
         writeln!(self.file, "{}", event.to_json())
     }
 
-    /// Write what was said, if that is turned on.
+    /// Write what was said, if that is turned on. It comes a few words at a time, so they
+    /// are gathered into lines.
     pub fn piece(&mut self, piece: &Piece, settings: &LogSettings) -> io::Result<()> {
         let text = piece.text.trim();
         if !settings.save_transcript || text.is_empty() {
@@ -73,8 +82,27 @@ impl SessionLog {
             let file = private().create(true).open(&path)?;
             self.transcript = Some((path, file));
         }
-        let (_, file) = self.transcript.as_mut().expect("just opened");
-        let t = piece.start.max(0.0) as u64;
+        let (_, line) = self
+            .line
+            .get_or_insert_with(|| (piece.start, String::new()));
+        if !line.is_empty() && text.contains(char::is_alphanumeric) {
+            line.push(' ');
+        }
+        line.push_str(text);
+        let sentence = text.ends_with(['.', '?', '!']);
+        if sentence && line.len() >= LINE || line.len() >= LONG_LINE {
+            return self.pause();
+        }
+        Ok(())
+    }
+
+    /// The speaker has paused, or stopped: end the line.
+    pub fn pause(&mut self) -> io::Result<()> {
+        let (Some((start, text)), Some((_, file))) = (self.line.take(), &mut self.transcript)
+        else {
+            return Ok(());
+        };
+        let t = start.max(0.0) as u64;
         writeln!(
             file,
             "[{}:{:02}:{:02}] {text}",

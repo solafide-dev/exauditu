@@ -234,4 +234,10 @@ The program is started directly, never through a shell, so nothing that is spoke
 | `save_transcript` | Also save what was said, as a text file for each session. Saved transcripts are never removed for you. | `false` |
 | `transcript_folder` | The folder for saved transcripts | beside the logs |
 
+## The window: `[app]`
+
+| Setting | What it does | If left out |
+| --- | --- | --- |
+| `listen_on_open` | For the window: start listening as soon as ExAuditu opens | `false` |
+
 <!-- end of table -->

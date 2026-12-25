@@ -105,13 +105,35 @@ impl Hub {
         data: Option<PathBuf>,
         on_event: impl Fn(&Event) + Send + Sync + 'static,
     ) -> Result<Hub, String> {
-        Hub::build(
+        let (hub, read) = Hub::build(
             built_in(),
             Store::File(file),
             data,
             LAPSE,
             Box::new(on_event),
-        )
+        )?;
+        read.map(|()| hub)
+    }
+
+    /// The same, for a window, which must open whatever is in the file. If it cannot be
+    /// read, the hub has the usual settings, and the second answer says what is wrong. The
+    /// file is not written over: every change is refused until it is mended.
+    pub fn open_anyway(
+        file: PathBuf,
+        data: Option<PathBuf>,
+        on_event: impl Fn(&Event) + Send + Sync + 'static,
+    ) -> Result<(Hub, Option<String>), String> {
+        let (hub, read) = Hub::build(
+            built_in(),
+            Store::File(file),
+            data,
+            LAPSE,
+            Box::new(on_event),
+        )?;
+        if read.is_err() {
+            hub.inner.apply("")?;
+        }
+        Ok((hub, read.err()))
     }
 
     /// Settings held in memory. Nothing is read or written.
@@ -139,7 +161,10 @@ impl Hub {
         })
         .expect("settings can always be written");
         let store = Store::Memory(Mutex::new(text));
-        Hub::build(plugins, store, None, lapse, Box::new(on_event)).expect("they were just written")
+        let (hub, read) = Hub::build(plugins, store, None, lapse, Box::new(on_event))
+            .expect("a thread can be started");
+        read.expect("they were just written");
+        hub
     }
 
     fn build(
@@ -148,7 +173,7 @@ impl Hub {
         data: Option<PathBuf>,
         lapse: Duration,
         callback: Callback,
-    ) -> Result<Hub, String> {
+    ) -> Result<(Hub, Result<(), String>), String> {
         let slots = plugins
             .into_iter()
             .map(|plugin| Slot {
@@ -170,13 +195,13 @@ impl Hub {
             out: Mutex::default(),
             callback,
         });
-        inner.load()?;
+        let read = inner.load();
         let clock = inner.clone();
         std::thread::Builder::new()
             .name("exauditu-lapse".into())
             .spawn(move || clock.watch())
             .map_err(|e| format!("could not start a thread: {e}"))?;
-        Ok(Hub { inner })
+        Ok((Hub { inner }, read))
     }
 
     // Listening
@@ -202,12 +227,13 @@ impl Hub {
 
     /// Give a piece of settled text to every plugin that is on.
     pub fn on_text(&self, piece: &Piece) {
-        self.inner.save_piece(piece);
+        self.inner.save(|log, settings| log.piece(piece, settings));
         self.inner.ask_plugins(|p| p.on_text(piece));
     }
 
     /// The speaker has paused: settle what the plugins hold back.
     pub fn flush(&self) {
+        self.inner.save(|log, _| log.pause());
         self.inner.ask_plugins(|p| p.flush());
     }
 
@@ -266,6 +292,14 @@ impl Hub {
         };
         self.inner.ended(&entry.waiting, Ended::Dismissed, None);
         Ok(())
+    }
+
+    /// Lapse everything that waits, now: nobody is left to click.
+    pub fn lapse_all(&self) {
+        let all = std::mem::take(&mut lock(&self.inner.state).waiting);
+        for entry in all {
+            self.inner.ended(&entry.waiting, Ended::Lapsed, None);
+        }
     }
 
     // Tests of actions
@@ -594,11 +628,12 @@ impl Inner {
         }
     }
 
-    fn save_piece(&self, piece: &Piece) {
+    /// Write to the transcript, and say once if that fails.
+    fn save(&self, write: impl FnOnce(&mut SessionLog, &LogSettings) -> std::io::Result<()>) {
         let settings = lock(&self.state).settings.log.clone();
         let failed = {
             let mut out = lock(&self.out);
-            match out.log.as_mut().map(|l| l.piece(piece, &settings)) {
+            match out.log.as_mut().map(|l| write(l, &settings)) {
                 Some(Err(e)) if !out.log_failed => {
                     out.log_failed = true;
                     Some(e)
@@ -896,7 +931,11 @@ impl Inner {
             Store::File(path) => settings_file::read(path)?,
             Store::Memory(text) => lock(text).clone(),
         };
-        let doc = settings_file::parse(&text)?;
+        self.apply(&text)
+    }
+
+    fn apply(&self, text: &str) -> Result<(), String> {
+        let doc = settings_file::parse(text)?;
         let (mut settings, mut problems) = read(&settings_file::to_json(doc.as_item()));
         let infos: Vec<String> = lock(&self.plugins)
             .iter()

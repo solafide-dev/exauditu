@@ -10,16 +10,71 @@ use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, Tab
 /// One change at a time, whoever makes it.
 static CHANGING: Mutex<()> = Mutex::new(());
 
+/// The settings file as it is first written, by whichever part writes first.
+pub const TEMPLATE: &str = r#"# ExAuditu settings. A line that starts with # is off; remove the # to use it.
+
+[audio]
+# What to listen to: "input" is a sound input of this computer. Or "file", or "stream".
+source = "input"
+
+# The sound input: its name, or part of it, as "exauditu devices" lists them.
+# Left off, the computer's default input.
+# input = "Line In"
+
+# The sound file, for source = "file". In Windows, write / where a folder's name ends.
+# file = "C:/Recordings/sunday.mp3"
+
+# The address, for source = "stream". It may start with http, rtmp, rtsp or srt.
+# stream = "https://example.com/live.m3u8"
+
+# A sound desk may send each of its inputs as a channel of its own. This listens to one,
+# counted from 1. Left off, all are mixed together.
+# channel = 1
+
+[speech]
+# The speech engine: "auto" picks one for this computer. Or name one:
+#   "nemotron"   the most accurate of the quick ones; needs a fairly strong processor
+#   "zipformer"  lighter, for an older computer; misses more
+#   "whisper"    on a graphics card; very accurate, but it answers only at each pause
+engine = "auto"
+
+# How many processor threads the engine may use. Left off, about half the cores.
+# threads = 4
+
+[app]
+# For the window: start listening as soon as ExAuditu opens.
+listen_on_open = false
+
+[log]
+# How many days to keep the log of each session. 0 keeps them always.
+keep_days = 90
+
+# Also save what was said, as a text file for each session, and where.
+save_transcript = false
+# transcript_folder = "C:/church/transcripts"
+
+# What the plugins listen for, and what is done about it, goes below. It is easiest to set
+# up in the window. How to write it here: https://github.com/solafide-dev/exauditu,
+# in docs/settings-file.md.
+"#;
+
+/// Write the settings file with its explanations, unless there is one.
+pub fn create(path: &Path) -> Result<(), String> {
+    edit(path, |_| Ok(()))
+}
+
 /// Change the settings file. It is read afresh, changed and written in one go, so that two
-/// parts of ExAuditu cannot undo one another's changes. It need not exist yet.
+/// parts of ExAuditu cannot undo one another's changes. If there is none yet, it begins as
+/// [`TEMPLATE`].
 pub fn edit(
     path: &Path,
     change: impl FnOnce(&mut DocumentMut) -> Result<(), String>,
 ) -> Result<(), String> {
     let _one = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
-    let before = read(path)?;
+    let new = !path.exists();
+    let before = if new { TEMPLATE.into() } else { read(path)? };
     let after = edit_text(&before, change)?;
-    if after != before {
+    if new || after != before {
         write(path, &after).map_err(|e| format!("could not write {}: {e}", path.display()))?;
     }
     Ok(())
@@ -110,6 +165,24 @@ pub(crate) fn set_plugin(
 
 pub(crate) fn set_log(doc: &mut DocumentMut, log: &LogSettings) -> Result<(), String> {
     update(section(doc, &["log"])?, &object(log), &[]);
+    Ok(())
+}
+
+pub(crate) fn set_app(doc: &mut DocumentMut, app: &crate::AppSettings) -> Result<(), String> {
+    update(section(doc, &["app"])?, &object(app), &[]);
+    Ok(())
+}
+
+/// Set keys of a section such as `[audio]`. One that is null is taken out.
+pub fn set_keys(doc: &mut DocumentMut, name: &str, keys: &Map<String, Json>) -> Result<(), String> {
+    let table = section(doc, &[name])?;
+    for (key, value) in keys {
+        if value.is_null() {
+            table.remove(key);
+        } else {
+            set(table, key, value);
+        }
+    }
     Ok(())
 }
 

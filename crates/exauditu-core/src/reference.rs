@@ -143,21 +143,27 @@ fn setting_rows(out: &mut String, settings: &[&SettingInfo]) {
     out.push('\n');
 }
 
-/// The keys of an action and of `[log]`: name, what it does, its usual value.
-type Row = (&'static str, &'static str, &'static str);
+/// A key of the settings file: name, what it does, its usual value.
+pub type Row = (&'static str, &'static str, &'static str);
 
-/// Read by `exauditu-speech`, in its `settings.rs`.
-const AUDIO: &[Row] = &[
+/// Read by `exauditu-speech`, in its `settings.rs`, where a test holds this to what is read.
+pub const AUDIO: &[Row] = &[
     ("source", "What to listen to. `\"input\"`: a sound input of the computer. `\"file\"`: a recording. `\"stream\"`: an internet address.", "`\"input\"`"),
     ("input", "For `\"input\"`: the name of the sound input, or part of it", "the computer's usual input"),
     ("file", "For `\"file\"`: the recording, with its whole path", "it must be given for `\"file\"`"),
     ("stream", "For `\"stream\"`: the address, beginning with `http`, `rtmp`, `rtsp` or `srt`", "it must be given for `\"stream\"`"),
     ("channel", "Listen to one channel only, counted from 1, when a sound desk sends each microphone on its own", "all are mixed together"),
 ];
-const SPEECH: &[Row] = &[
+/// The same.
+pub const SPEECH: &[Row] = &[
     ("engine", "What turns speech into text. `\"auto\"`: ExAuditu tries the computer and picks. `\"nemotron\"`: quick and accurate, for a fairly strong computer. `\"zipformer\"`: lighter, for an older one. `\"whisper\"`: the most accurate, on a graphics card, but later with each phrase.", "`\"auto\"`"),
     ("threads", "How many processor threads the engine may use", "about half the computer's cores"),
 ];
+const APP: &[Row] = &[(
+    "listen_on_open",
+    "For the window: start listening as soon as ExAuditu opens",
+    "`false`",
+)];
 const ALL_ACTIONS: &[Row] = &[
     ("name", "Your name for it. No two actions of a plugin may have the same.", ""),
     ("type", "`\"webhook\"`, `\"api\"` or `\"command\"`", "`\"webhook\"`"),
@@ -268,6 +274,8 @@ fn every_setting(plugins: &[PluginInfo]) -> String {
     rows(&mut out, COMMAND);
     out.push_str("## Logs: `[log]`\n\n");
     rows(&mut out, LOG);
+    out.push_str("## The window: `[app]`\n\n");
+    rows(&mut out, APP);
     out
 }
 
@@ -395,6 +403,11 @@ mod tests {
             log.keys().collect::<Vec<_>>(),
             LOG.iter().map(|r| r.0).collect::<Vec<_>>()
         );
+        let app = serde_json::to_value(crate::AppSettings::default()).unwrap();
+        assert_eq!(app.as_object().unwrap().len(), APP.len());
+        for (name, _, usual) in APP {
+            assert_eq!(*usual, format!("`{}`", app[name]));
+        }
     }
 
     #[test]

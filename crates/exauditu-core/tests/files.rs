@@ -190,8 +190,8 @@ fn a_file_is_made_when_there_is_none() {
     )
     .unwrap();
     assert_eq!(
-        read(&r.file),
-        "[plugins.bible]\n\n[[plugins.bible.actions]]\nname = \"a\"\ntype = \"webhook\"\nurl = \"http://x/\"\nfire = \"above\"\nconfidence = 0.85\n"
+        read(&r.file).strip_prefix(settings_file::TEMPLATE).unwrap(),
+        "\n[plugins.bible]\n\n[[plugins.bible.actions]]\nname = \"a\"\ntype = \"webhook\"\nurl = \"http://x/\"\nfire = \"above\"\nconfidence = 0.85\n"
     );
 }
 
@@ -302,10 +302,20 @@ fn a_session_is_logged_and_its_words_only_when_asked() {
     .unwrap();
     let second = hub.start_session().unwrap().unwrap();
     assert_ne!(second, log);
-    say("Good morning. ");
+    // It comes a few words at a time, and is saved in lines.
+    say("Good ");
+    say("morning. ");
+    say("Please sit");
+    say(".");
+    hub.end_session();
+    say("Let us sing, all together, the first and the last verse of it,");
+    say("standing. Now");
+    say("we read.");
+    hub.flush();
     assert_eq!(
         read(&second.with_extension("txt")),
-        "[1:02:03] Good morning.\n"
+        "[1:02:03] Good morning. Please sit.\n\
+         [1:02:03] Let us sing, all together, the first and the last verse of it, standing. Now we read.\n"
     );
 }
 
@@ -356,4 +366,69 @@ fn the_command_line() {
         .unwrap_err()
         .contains("bible, phrases"));
     assert!(r.events.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_new_file_begins_with_its_explanations() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("new/settings.toml");
+    settings_file::create(&file).unwrap();
+    assert_eq!(read(&file), settings_file::TEMPLATE);
+    settings_file::create(&file).unwrap();
+    // As first written, it changes nothing.
+    let hub = Hub::open(file.clone(), None, |_| {}).unwrap();
+    assert_eq!(
+        (hub.problems(), hub.settings().log),
+        (vec![], LogSettings::default())
+    );
+    assert_eq!(AppSettings::load(&file).unwrap(), AppSettings::default());
+
+    // The same whichever part writes first, and each keeps what the others wrote.
+    let other = dir.path().join("other.toml");
+    let hub = Hub::open(other.clone(), None, |_| {}).unwrap();
+    hub.set_enabled("phrases", false).unwrap();
+    AppSettings {
+        listen_on_open: true,
+    }
+    .save(&other)
+    .unwrap();
+    settings_file::edit(&other, |doc| {
+        let keys = serde_json::json!({"source": "file", "file": "/a.mp3", "input": null});
+        settings_file::set_keys(doc, "audio", keys.as_object().unwrap())
+    })
+    .unwrap();
+    let text = read(&other);
+    assert!(text.starts_with("# ExAuditu settings."));
+    assert!(text.contains("source = \"file\"\n"), "{text}");
+    assert!(text.contains("listen_on_open = true"));
+    assert!(text.contains("[plugins.phrases]\nenabled = false"));
+    assert!(text.contains("# threads = 4"));
+    assert!(AppSettings::load(&other).unwrap().listen_on_open);
+}
+
+#[test]
+fn a_window_opens_whatever_is_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.toml");
+    std::fs::write(&file, "[plugins.bible\nenabled = false").unwrap();
+    let heard = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = heard.clone();
+    let (hub, wrong) = Hub::open_anyway(file.clone(), None, move |_| {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    })
+    .unwrap();
+    assert!(wrong.unwrap().contains("mistake"));
+    hub.on_text(&Piece {
+        text: "Turn to John 3:16 now please.".into(),
+        start: 0.0,
+        end: 1.0,
+    });
+    hub.flush();
+    assert_eq!(heard.load(std::sync::atomic::Ordering::Relaxed), 1);
+    // What is there is not written over.
+    assert!(hub.set_enabled("bible", true).is_err());
+    assert_eq!(read(&file), "[plugins.bible\nenabled = false");
+    std::fs::write(&file, "[plugins.bible]\nenabled = false").unwrap();
+    hub.reload().unwrap();
+    assert!(!hub.settings().plugins["bible"].enabled);
 }

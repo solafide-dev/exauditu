@@ -91,6 +91,8 @@ fn every_settings_example_works() {
         "phrases-plugin.md",
         "actions.md",
         "settings-file.md",
+        "audio-sources.md",
+        "speech-engines.md",
     ] {
         for toml in blocks(&guide(name), "toml") {
             // This one names a file that is not here.
@@ -108,7 +110,8 @@ fn every_settings_example_works() {
 #[test]
 fn the_sound_and_speech_examples_use_settings_that_are_described() {
     let reference = guide("reference/settings.md");
-    for toml in blocks(&guide("settings-file.md"), "toml") {
+    let guides = ["settings-file.md", "audio-sources.md", "speech-engines.md"].map(guide);
+    for toml in guides.iter().flat_map(|g| blocks(g, "toml")) {
         let doc: toml_edit::DocumentMut = toml.parse().unwrap();
         for section in ["audio", "speech"] {
             let part = reference
@@ -225,6 +228,25 @@ fn the_json_of_a_webhook_is_as_shown() {
     }
 }
 
+/// The lines `exauditu listen --json` writes about a detection.
+#[test]
+fn the_json_of_the_command_line_is_as_shown() {
+    let guide = guide("command-line.md");
+    let lines: Vec<serde_json::Value> = blocks(&guide, "json")
+        .iter()
+        .flat_map(|b| b.lines())
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let shown = lines.iter().find(|v| v["type"] == "detection").unwrap();
+    let (hub, events) = hub("");
+    let found = heard(&hub, &events, shown["heard"].as_str().unwrap()).remove(0);
+    let real = serde_json::to_value(&found).unwrap();
+    assert_eq!(shown["fields"], real["fields"]);
+    for v in lines.iter().filter(|v| v.get("at").is_some()) {
+        serde_json::from_value::<Event>(v.clone()).unwrap();
+    }
+}
+
 /// The script for a Mac or Linux, run as the guide has it but in a folder of the test's.
 #[cfg(unix)]
 #[test]
@@ -276,6 +298,10 @@ fn links_lead_somewhere() {
                     "" => path.clone(),
                     f => path.parent().unwrap().join(f),
                 };
+                if to.extension().is_some_and(|e| e == "png") {
+                    assert!(to.exists(), "{link} in {}", path.display());
+                    continue;
+                }
                 let there = std::fs::read_to_string(&to)
                     .unwrap_or_else(|_| panic!("{link} in {}", path.display()));
                 assert!(

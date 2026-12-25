@@ -20,7 +20,7 @@ let hub = Hub::open(paths::settings_file()?, Some(paths::data_dir()?), |event: &
 
 hub.start_session()?;                          // Start was pressed: forget, and open a new log
 hub.on_text(&Piece { text: "Turn to John 3:16.".into(), start: 1.0, end: 3.2 });
-hub.flush();                                   // at a pause of about 2.5 s
+hub.flush();                                   // at a pause: `What::Pause` of exauditu-speech
 hub.end_session();                             // Stop was pressed: flushes. Results still to come go in this log.
 ```
 
@@ -92,6 +92,9 @@ impl Hub {
     /// Settings from a file, which need not exist yet. `data` is the folder that logs go in
     /// (`sessions/` inside it); None keeps no logs.
     pub fn open(file: PathBuf, data: Option<PathBuf>, on_event: impl Fn(&Event) + Send + Sync + 'static) -> Result<Hub, String>;
+    /// The same for a window, which must open whatever is in the file. The second answer says what is
+    /// wrong with it, if anything. Then the usual settings are used, and changes are refused until it is mended.
+    pub fn open_anyway(file: PathBuf, data: Option<PathBuf>, on_event: ...) -> Result<(Hub, Option<String>), String>;
     /// Settings held in memory only: nothing is read or written.
     pub fn new(settings: HubSettings, on_event: impl Fn(&Event) + Send + Sync + 'static) -> Hub;
     /// The same with plugins and times of your own (tests).
@@ -108,6 +111,7 @@ impl Hub {
     pub fn waiting(&self) -> Vec<Waiting>;                          // those open now, oldest first
     pub fn fire(&self, waiting_id: u64, alternative: Option<usize>) -> Result<(), String>;
     pub fn dismiss(&self, waiting_id: u64) -> Result<(), String>;   // Err: it is no longer waiting
+    pub fn lapse_all(&self);                                        // nobody is left to click: before the program ends
 
     // Tests of actions. These wait for the result (up to its time limit): call them off the window's thread.
     // The result also arrives as an `action` event with "test": true.
@@ -181,6 +185,14 @@ The file has the shape of the design (`[plugins.bible]`, `[[plugins.bible.action
 
 ```rust
 pub fn settings_file::edit(path: &Path, change: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<(), String>) -> Result<(), String>;
+pub fn settings_file::set_keys(doc: &mut toml_edit::DocumentMut, section: &str, keys: &serde_json::Map<String, serde_json::Value>) -> Result<(), String>; // null takes a key out
+pub fn settings_file::create(path: &Path) -> Result<(), String>;   // unless there is one
+```
+
+If there is no file yet, `edit` begins with `settings_file::TEMPLATE`, which explains itself. `[app]` is the window's own section:
+
+```rust
+pub struct AppSettings { pub listen_on_open: bool }                // load(&Path), save(&self, &Path)
 ```
 
 ```rust

@@ -53,6 +53,29 @@ impl Default for LogSettings {
     }
 }
 
+/// `[app]`: how the window behaves. The hub takes no notice of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppSettings {
+    /// Start listening as soon as ExAuditu opens.
+    pub listen_on_open: bool,
+}
+
+impl AppSettings {
+    pub fn load(file: &std::path::Path) -> Result<Self, String> {
+        let doc = crate::settings_file::parse(&crate::settings_file::read(file)?)?;
+        match doc.get("app") {
+            None => Ok(Self::default()),
+            Some(app) => serde_json::from_value(crate::settings_file::to_json(app))
+                .map_err(|e| format!("in the settings file, [app]: {e}")),
+        }
+    }
+
+    pub fn save(&self, file: &std::path::Path) -> Result<(), String> {
+        crate::settings_file::edit(file, |doc| crate::settings_file::set_app(doc, self))
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ActionKind {

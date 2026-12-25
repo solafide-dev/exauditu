@@ -187,7 +187,7 @@ function editor(app, plugin, kept) {
           onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); insert(f.name); } } }, `{{${f.name}}}`))),
         "Click one to put it in."),
       row("When to fire", segments("When to fire", [["auto", "Automatically"], ["above", ["Only above ", a.fire === "above" ? "" : a.confidence.toFixed(2)]], ["ask", "Wait for a click"]], a.fire, (f) => { a.fire = f; draw(); }),
-        { auto: "Every time, however sure the plugin is.", above: "When the plugin is surer than this. 1 is certain.", ask: "It waits at the top of Live for a minute, for you to press Fire." }[a.fire]),
+        { auto: "Every time, however sure the plugin is.", above: "When the plugin is at least this sure. 1 is certain.", ask: "It waits at the top of Live for a minute, for you to press Fire." }[a.fire]),
       a.fire === "above" && row("How sure", number("confidence", "How sure", 0, 1, 0.05)),
       row("Only when", h("div", { class: "stack" }, only.map((pair, i) => h("div", { class: "line" },
         select("Detail", names, pair[0], (v) => { pair[0] = v; if (!v) { only.splice(i, 1); } draw(); }),

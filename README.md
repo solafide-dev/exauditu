@@ -11,7 +11,7 @@ ExAuditu listens to a sermon as it is preached, writes down the words, and notic
 - **Everything happens on your own computer.** No sound and no text is sent anywhere, except by the actions you set up. The internet is needed once, to download the speech model.
 - **It hears what your computer hears**: a microphone, the feed from the sound desk, a recording, or an internet stream.
 - **Two plugins come with it.** One hears [Bible passages](docs/bible-plugin.md), and follows along when only "verse 17" is said. The other hears [phrases of your own](docs/phrases-plugin.md), such as "hymn number 342".
-- **You decide what happens.** An [action](docs/actions.md) can call a web address, or run a program. It can fire by itself, only when ExAuditu is sure enough, or after you click.
+- **You decide what happens.** An [action](docs/actions.md) can call a web address, or run a program. It can fire at once, as soon as ExAuditu is sure enough, or after you click. If more words change what was heard, John 3 to John 3:16, it is corrected.
 - **It picks the speech engine that suits your computer**, by trying it. No special graphics card is needed.
 
 It works beside [VivaVox](https://github.com/solafide-dev/vivavox), which records the service, and is separate from [ChurchKit](https://github.com/solafide-dev/church-kit).
@@ -65,8 +65,9 @@ exauditu listen
 
 ```text
 [0:12:04] Turn with me to the gospel of John chapter three verse sixteen for God
-    >> John 3:16
-       Tell the slides computer: fired for John 3:16, 200 OK
+    >> #7 John 3:16 (0.92, may change)
+       Tell the slides computer: fired for #7 John 3:16, 200 OK
+    >> #7 John 3:16 (1.00)
 [0:12:09] so loved the world.
 ```
 
@@ -186,13 +187,17 @@ let plan = live::Plan {
     fallback: Some(EngineKind::Zipformer),
 };
 live::listen(plan, Source::Device(None), Channel::Mix, stop, &mut |event| match event.what {
-    What::Settled(p) => hub.on_text(&Piece { text: p.text, start: p.start, end: p.end }),
-    What::Next(begun) => hub.on_next(&begun),
+    What::Settled(p) => hub.on_text(&piece(p)),
+    What::Next(begun) => hub.on_next(begun.map(piece).as_ref()), // for early reports
     What::ShortPause => hub.on_short_pause(),
     What::Pause => hub.flush(),
     _ => {}
 })?;
 hub.end_session();
+
+fn piece(p: live::Piece) -> Piece {
+    Piece { text: p.text, start: p.start, end: p.end }
+}
 ```
 
 [INTERFACE.md](crates/exauditu-core/INTERFACE.md) describes the hub and its events.
@@ -212,7 +217,7 @@ for segment in segments {
 session.flush(); // at a long pause, and at the end
 ```
 
-A piece that stops in the middle of what may be a reference ("Look at verse 4") is held until the next piece or `flush`. `session.preview` says what it would be if nothing more were said.
+A piece that stops in the middle of what may be a reference ("Look at verse 4") is held until the next piece or `flush`. `session.preview` says what it would be if nothing more were said, with a confidence lowered to how likely that is.
 
 ### Building with Whisper
 
@@ -262,6 +267,9 @@ cargo build --workspace --release
 # References in transcript files, one line of JSON for each file
 ./target/release/exauditu-eval transcript path/to/transcript.json
 
+# How often an early reading stands, from what `exauditu listen --json` wrote
+./target/release/exauditu-eval early monday.jsonl tuesday.jsonl
+
 # Run over ChurchKit transcripts (church folders with data/transcripts/*.json)
 ./target/release/exauditu-eval run path/to/church-a path/to/church-b -o eval-out --sample 300 --windows 60
 
@@ -271,7 +279,9 @@ cargo build --workspace --release
 
 `run` writes a summary (counts per church, the most common references, and a check against each sermon's recorded passage), every detection, a sample of detections for labeling precision, and a sample of transcript windows for labeling recall. `score` reads the labels back.
 
-Both use the built-in Bible text; `--no-bible` turns that off.
+The confidence of a passage that is not settled yet comes from the table that `early` prints. Its values are in `crates/exauditu-scripture/src/early.rs`.
+
+`transcript` and `run` use the built-in Bible text; `--no-bible` turns that off.
 
 Church transcripts are not part of this repository. The tests use made-up sentences and public-domain King James Version wording.
 

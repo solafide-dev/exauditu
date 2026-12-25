@@ -360,7 +360,7 @@ mod tests {
         let out = String::from_utf8(show.lock().unwrap().out.clone()).unwrap();
         assert_eq!(
             out,
-            "    >> #1 John 3 (0.43, may change)\n    >> #1 John 3:16 (0.92, may change)\n    >> #1 John 3:16 (1.00)\n"
+            "    >> #1 John 3 (0.43, may change)\n    >> #1 John 3:16 (0.89, may change)\n    >> #1 John 3:16 (0.97)\n"
         );
     }
 

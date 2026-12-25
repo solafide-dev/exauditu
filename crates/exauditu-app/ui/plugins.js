@@ -187,7 +187,7 @@ function editor(app, plugin, kept) {
           onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); insert(f.name); } } }, `{{${f.name}}}`))),
         "Click one to put it in."),
       row("When to fire", segments("When to fire", [["auto", "Automatically"], ["above", ["Only above ", a.fire === "above" ? "" : a.confidence.toFixed(2)]], ["ask", "Wait for a click"]], a.fire, (f) => { a.fire = f; draw(); }),
-        { auto: "At once, however sure the plugin is.", above: "As soon as the plugin is this sure. Lower is sooner, and more often has to be corrected. 1 waits until it is certain.", ask: "It waits at the top of Live for a minute, for you to press Fire." }[a.fire]),
+        { auto: "At once, however sure the plugin is.", above: "As soon as the plugin is this sure. Lower is sooner, and more often has to be corrected. Few things ever reach 1.", ask: "It waits at the top of Live for a minute, for you to press Fire." }[a.fire]),
       a.fire === "above" && row("How sure", number("confidence", "How sure", 0, 1, 0.05)),
       [h("span"), tick("Send corrections", a.corrections, (on) => { a.corrections = on; },
         "If what it fired for turns out to be something else, such as John 3:16 and not John 3, it fires again with that.")],

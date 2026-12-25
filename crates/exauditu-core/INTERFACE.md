@@ -20,6 +20,7 @@ let hub = Hub::open(paths::settings_file()?, Some(paths::data_dir()?), |event: &
 
 hub.start_session()?;                          // Start was pressed: forget, and open a new log
 hub.on_text(&Piece { text: "Turn to John 3:16.".into(), start: 1.0, end: 3.2 });
+hub.on_next(Some(&Piece { text: "Loo".into(), start: 3.4, end: 3.6 })); // the next word so far; None: none yet
 hub.flush();                                   // at a pause: `What::Pause` of exauditu-speech
 hub.end_session();                             // Stop was pressed: flushes. Results still to come go in this log.
 ```
@@ -36,6 +37,7 @@ pub struct Fields(/* name -> Value, in order */);                      // a JSON
 // Fields: new(), get(name) -> Option<&Value>, set(name, value), with(name, value) -> Self, iter(), is_empty()
 
 pub struct Detection {
+    pub id: u64, pub settled: bool,                                    // 0 and true for a plugin that reports once
     pub kind: String, pub summary: String, pub confidence: f32, pub heard: String,
     pub start: f64, pub end: f64, pub fields: Fields, pub alternatives: Vec<Fields>,
 }
@@ -44,12 +46,14 @@ pub trait Plugin: Send {
     fn info(&self) -> PluginInfo;
     fn configure(&mut self, settings: &Settings) -> Result<(), String>;
     fn on_text(&mut self, piece: &Piece) -> Vec<Detection>;
-    fn on_next(&mut self, begun: &str) -> Vec<Detection> { vec![] } // the next word, which may still grow
+    fn on_next(&mut self, begun: Option<&Piece>) -> Vec<Detection> { vec![] } // the next word, which may still grow
     fn on_short_pause(&mut self) -> Vec<Detection> { vec![] }         // about 2 s without a word
     fn flush(&mut self) -> Vec<Detection>;
     fn reset(&mut self);
 }
 ```
+
+**Early reports.** A plugin may report a detection before it is certain, and again as it hears more. All reports of one detection have the same `id` (not 0, and not used again until `reset`). Each is whole and replaces the last, and is made only when something changed. `confidence` is how likely that report is to stand. The last has `settled` true and always comes, in `flush` at the latest; with a `confidence` of 0 it was nothing after all. A plugin that reports once leaves both as `Detection::default()` has them. A different `summary` is a change of what was found.
 
 `Settings` is one plugin's own settings: a JSON object without `enabled` and `actions`.
 
@@ -105,7 +109,7 @@ impl Hub {
     // Listening
     pub fn start_session(&self) -> Result<Option<PathBuf>, String>; // the log's path. On Err listening still works, unlogged.
     pub fn on_text(&self, piece: &Piece);
-    pub fn on_next(&self, begun: &str);                             // optional: only makes detections come sooner
+    pub fn on_next(&self, begun: Option<&Piece>);                   // after each on_text, and when the word changes. Without it: no early reports
     pub fn on_short_pause(&self);                                   // optional too
     pub fn flush(&self);
     pub fn end_session(&self);
@@ -113,7 +117,7 @@ impl Hub {
 
     // Detections waiting for a click
     pub fn waiting(&self) -> Vec<Waiting>;                          // those open now, oldest first
-    pub fn fire(&self, waiting_id: u64, alternative: Option<usize>) -> Result<(), String>;
+    pub fn fire(&self, waiting_id: u64, revision: Option<u32>, alternative: Option<usize>) -> Result<(), String>; // the revision the person saw; None: the newest
     pub fn dismiss(&self, waiting_id: u64) -> Result<(), String>;   // Err: it is no longer waiting
     pub fn lapse_all(&self);                                        // nobody is left to click: before the program ends
 
@@ -175,6 +179,7 @@ pub struct Action {
     // When
     pub fire: Fire,                        // "auto", "above" (new ones), "ask"
     pub confidence: f64,                   // 0.85; used by "above"
+    pub corrections: bool,                 // true: fire again when what it fired for has changed
     pub only: Fields,                      // {"kind": "explicit"}: every one must match
     pub quiet: f64,                        // 5 seconds
     pub time_limit: f64,                   // 10 seconds
@@ -224,28 +229,31 @@ pub enum What { Detection(Found), Waiting(Waiting), WaitingEnded(WaitingEnded), 
 
 `event.to_json()` is one line. The same lines are the session's log. New types and keys may be added: ignore those you do not know. A key marked "or left out" is missing, not null. Ids count from 1 for as long as the hub lives.
 
-**`detection`**: a plugin noticed something. Always sent, whether or not anything fires, and before the events of its actions.
+**`detection`**: a plugin noticed something, or has more to say of it. Always sent, whether or not anything fires, and before the events of its actions. A report replaces the one before with the same `id`.
 
 ```json
-{"at":"2026-12-24T10:41:02.120-06:00","type":"detection","id":7,"plugin":"bible","kind":"reference","summary":"Mark 11:11","confidence":0.74,"heard":"Verse 11","start":812.4,"end":813.1,"fields":{"reference":"Mark 11:11","book":"Mark","chapter":11,"verse":11},"alternatives":[{"summary":"Psalm 118:11","fields":{"reference":"Psalm 118:11","book":"Psalms","chapter":118,"verse":11}}],"actions":[{"action":"Tell the slides computer","does":"wait"},{"action":"Notify the stream","does":"nothing","why":"less sure than 0.85"}],"no_action":false}
+{"at":"2026-12-24T10:41:02.120-06:00","type":"detection","id":7,"revision":3,"update":"confidence","settled":true,"plugin":"bible","kind":"reference","summary":"Mark 11:11","confidence":0.74,"heard":"Verse 11","start":812.4,"end":813.1,"fields":{"reference":"Mark 11:11","book":"Mark","chapter":11,"verse":11},"alternatives":[{"summary":"Psalm 118:11","fields":{"reference":"Psalm 118:11","book":"Psalms","chapter":118,"verse":11}}],"actions":[{"action":"Tell the slides computer","does":"wait"},{"action":"Notify the stream","does":"nothing","why":"less sure than 0.85"}],"no_action":false}
 ```
 
 | Key | Meaning |
 | --- | --- |
-| `id` | Its number. Later events name it as `detection`. |
+| `id` | Its number, the same in all its reports. Later events name it as `detection`. |
+| `revision` | Counts its reports, from 1 |
+| `update` | `new`: the first. `confidence`: the same was found, and how sure the plugin is (or `heard`) changed. `correction`: something else was found. `withdrawn`: it was nothing after all. |
+| `settled` | This is the last report |
 | `fields`, `alternatives` | The plugin's. Each alternative also has a `summary`, for a button: "Use Psalm 118:11". |
-| `actions` | Each action of the plugin: `does` is `fire`, `wait` or `nothing`, with `why` when it is nothing. |
-| `no_action` | True when nothing fires and nothing waits: show "no action". |
+| `actions` | Each action of the plugin: `does` is `fire`, `correct` (again, with what changed), `wait`, `fired` (for an earlier report; nothing more now) or `nothing`. `why` says why nothing, or why no correction. |
+| `no_action` | True when nothing has fired and nothing waits: show "no action". |
 
-**`waiting`**: a detection waits for a click. One for each detection, whatever the number of actions waiting on it.
+**`waiting`**: a detection waits for a click. One for each detection, whatever the number of actions waiting on it. Sent again with the same `id` when the detection changes: redraw the card where it is.
 
 ```json
-{"at":"...","type":"waiting","id":3,"detection":7,"plugin":"bible","summary":"Mark 11:11","confidence":0.74,"heard":"Verse 11","alternatives":["Psalm 118:11"],"actions":["Tell the slides computer"],"lapses_at":"2026-12-24T10:42:02.121-06:00"}
+{"at":"...","type":"waiting","id":3,"detection":7,"revision":3,"settled":true,"plugin":"bible","summary":"Mark 11:11","confidence":0.74,"heard":"Verse 11","alternatives":["Psalm 118:11"],"actions":["Tell the slides computer"],"lapses_at":"2026-12-24T10:42:02.121-06:00"}
 ```
 
-`fire(3, None)` fires as it is; `fire(3, Some(0))` fires the first alternative instead. Both fire every action listed.
+`fire(3, Some(3), None)` fires it as revision 3 had it; `fire(3, Some(3), Some(0))` fires the first alternative instead, which is then never corrected. Both fire every action listed. If a newer revision came in before the click, that follows as a correction.
 
-**`waiting_ended`**: take it off the screen. `how` is `fired`, `dismissed` or `lapsed`. `alternative` is the number of the one picked, or left out.
+**`waiting_ended`**: take it off the screen. `how` is `fired`, `dismissed`, `lapsed` or `withdrawn`. `alternative` is the number of the one picked, or left out.
 
 ```json
 {"at":"...","type":"waiting_ended","id":3,"detection":7,"how":"fired","alternative":0}
@@ -254,13 +262,14 @@ pub enum What { Detection(Found), Waiting(Waiting), WaitingEnded(WaitingEnded), 
 **`action`**: an action ran, and this is how it went.
 
 ```json
-{"at":"...","type":"action","detection":7,"plugin":"bible","action":"Tell the slides computer","kind":"api","summary":"Psalm 118:11","ok":true,"result":"200 OK","reply":"{\"shown\":true}","ms":84,"test":false}
-{"at":"...","type":"action","detection":7,"plugin":"bible","action":"Notify the stream","kind":"webhook","summary":"Mark 11:11","ok":false,"result":"no answer within 10 seconds","reply":"","ms":10003,"test":false}
+{"at":"...","type":"action","detection":7,"revision":3,"update":"new","plugin":"bible","action":"Tell the slides computer","kind":"api","summary":"Psalm 118:11","ok":true,"result":"200 OK","reply":"{\"shown\":true}","ms":84,"test":false}
+{"at":"...","type":"action","detection":7,"revision":3,"update":"new","plugin":"bible","action":"Notify the stream","kind":"webhook","summary":"Mark 11:11","ok":false,"result":"no answer within 10 seconds","reply":"","ms":10003,"test":false}
 ```
 
 | Key | Meaning |
 | --- | --- |
 | `detection` | The detection's `id`, or left out for a test |
+| `revision`, `update` | The report it was fired with, and `new` or `correction` |
 | `kind` | `webhook`, `api` or `command` |
 | `ok`, `result` | Whether it worked, and one line on it: `200 OK`, `exit 0`, or what went wrong. An address that answers "moved" (3xx) counts as failed, and says where to. |
 | `reply` | What came back: the answer's body, or what the program printed. At most 2,000 characters. |
@@ -272,9 +281,13 @@ pub enum What { Detection(Found), Waiting(Waiting), WaitingEnded(WaitingEnded), 
 {"at":"...","type":"problem","plugin":"bible","text":"The Bible file D:\\bible.xml could not be read: ..."}
 ```
 
+## When an action fires
+
+Once for a detection: at the first report that passes its filter and its level, and is not in its quiet time. After that, only when the `summary` is no longer the one it was given: then it fires again as a correction, as soon as the new reading passes the filter and the level, or the filter alone once it is settled. A correction is not stopped by quiet time. After `corrections = false`, a pick of an alternative, a dismissal or a lapse, it does nothing more about that detection. A detection that is withdrawn fires nothing.
+
 ## What an action is given
 
-A webhook's body, and a command's standard input, are the detection as JSON: the keys `id`, `plugin`, `kind`, `summary`, `confidence`, `heard`, `start`, `end`, `fields` and `alternatives` of the event above, with `at` and `test`. When an alternative was picked, it is in `fields` and `summary`, and what it replaced is the first of `alternatives`.
+A webhook's body, and a command's standard input, are the detection as JSON: the keys `id`, `revision`, `update` (`new` or `correction`), `settled`, `plugin`, `kind`, `summary`, `confidence`, `heard`, `start`, `end`, `fields` and `alternatives` of the event above, with `at` and `test`. When an alternative was picked, it is in `fields` and `summary`, and what it replaced is the first of `alternatives`.
 
 ## For the command line
 

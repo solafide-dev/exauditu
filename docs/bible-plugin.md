@@ -33,7 +33,20 @@ The book and chapter that are named most are taken to be the sermon's passage. I
 
 ## How sure it is
 
-Each passage comes with a confidence, from 0 to 1.
+Each passage comes with a confidence, from 0 to 1. The plugin reports a passage as soon as it hears one, and the confidence goes up as more words confirm it. This is "John chapter three, verse sixteen", as it is spoken:
+
+| Heard so far | Reported | Confidence, about |
+| --- | --- | --- |
+| John chapter three | John 3 | 0.45 |
+| John chapter three, verse sixteen | John 3:16 | 0.9 |
+| The same, with a moment of silence | John 3:16 | 0.95 |
+| The next words, or a pause | John 3:16, settled | 1 |
+
+It is one detection all the way, which grows. Once it is **settled** it does not change any more. That happens when the next words cannot belong to it, or after a pause: 2 seconds when a verse was named, and 2.5 when only a chapter was, because the verse may still come.
+
+The early figures are counted, not guessed. In recordings of sermons, a chapter that had just been named was all there was to it a little under half the time; mostly a verse followed. A verse that had just been named was right 92 times in 100. After "John three sixteen to", more is certain to come, and the confidence drops until it does.
+
+When it is settled, the confidence is:
 
 | What was said | Confidence, about |
 | --- | --- |
@@ -42,7 +55,7 @@ Each passage comes with a confidence, from 0 to 1.
 | Only "verse 28", and it could be one of two passages | 0.7 |
 | "The next verse" | 0.7 |
 
-A new action fires from 0.85, so it does not act on a passage that is in doubt. To decide those yourself, add a second action that [waits for a click](actions.md#when-an-action-fires).
+A new action fires from 0.85. So it fires on a named verse almost at once, and on "verse 28" when that is settled and not in doubt. To decide the others yourself, add a second action that [waits for a click](actions.md#when-an-action-fires). To choose another level, see [How sure is sure enough](actions.md#how-sure-is-sure-enough).
 
 ## The details it gives
 
@@ -72,9 +85,10 @@ Use these in an action, by name, in double brackets.
 
 <!-- end of table -->
 
-Two things to know:
+Three things to know:
 
 - When only a chapter is named, there is no `verse` and no `end_verse`. `text` is then the whole chapter.
+- With `min_confidence`, a passage is not reported until the plugin is that sure. A high figure means later as well as fewer.
 - `text` can be long. If your screen has room for one verse, limit the action to what you want, or send `{{reference}}` and let the presentation program find the words.
 
 ## Settings

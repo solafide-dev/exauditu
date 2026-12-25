@@ -23,24 +23,49 @@ It is in the crate `exauditu-plugin`, in `crates/exauditu-plugin/src/lib.rs`.
 | `info` | At any time | Says what the plugin is: its name, the details its detections carry, its settings, and an example |
 | `configure` | At the start, and when the user changes a setting | Takes the settings. On a mistake it returns a sentence for the user, and changes nothing. |
 | `on_text` | About twice a second while someone speaks | Takes the next piece of text and returns what was noticed |
-| `on_next` | When the next word has begun, and may still grow: "six" may become "sixteen" | Returns what that already settles. You can leave it out; it only makes a detection come sooner. |
+| `on_next` | After each `on_text`, and whenever the next word changes. The word is given as far as it has been heard, and may still grow: "six" may become "sixteen". `None` means that nobody has gone on yet. | Returns what that already settles, and anything reported [early](#reporting-early). You can leave it out. |
 | `on_short_pause` | Half a second before `flush`, at the same pause | Returns what is plainly complete already. You can leave it out too. |
-| `flush` | At a pause of a few seconds, and when listening stops | Returns anything that was held back, waiting for more words |
+| `flush` | At a pause of a few seconds, and when listening stops | Returns anything that was held back, waiting for more words, and settles anything reported early |
 | `reset` | When a new session begins | Forgets everything that was said |
 
-A `Piece` has `text`, and `start` and `end` in seconds of sound. The words in it will not change any more. A piece can end anywhere, in the middle of a sentence too, so what you listen for may be spread over two pieces or more.
+A `Piece` has `text`, and `start` and `end` in seconds of sound. The words given to `on_text` will not change any more. A piece can end anywhere, in the middle of a sentence too, so what you listen for may be spread over two pieces or more.
 
 A `Detection` has:
 
 | Field | Meaning |
 | --- | --- |
+| `id`, `settled` | For a plugin that [reports early](#reporting-early). Others leave them out, with `..Detection::default()`. |
 | `kind` | A word of your own for what it is, such as `reference` |
 | `summary` | One line for the log. Two detections with the same summary count as the same thing said twice, and an action does not fire again for the second within its quiet time. |
-| `confidence` | From 0 to 1. A new action fires from 0.85. |
+| `confidence` | How likely it is that this report is right and will stand, from 0 to 1. A new action fires from 0.85. |
 | `heard` | The words that caused it |
 | `start`, `end` | When they were said |
 | `fields` | The details, by name. The user puts them in an action as `{{name}}`. |
 | `alternatives` | Other things it may have been, the likeliest first, each with the same details |
+
+## Reporting early
+
+Most plugins report a thing once, when they are sure what it is. That is all the example below does, and you need nothing from this part.
+
+But a preacher who says "John three" may be about to say "sixteen", and waiting to be sure costs a second or two. A plugin may report "John 3" at once, and then again as it hears more. The user's actions fire when it is sure enough for them, and are corrected if it changes.
+
+| Report | `id` | `confidence` | `settled` |
+| --- | --- | --- | --- |
+| John 3 | 1 | 0.43 | `false` |
+| John 3:16 | 1 | 0.89 | `false` |
+| John 3:16 | 1 | 0.97 | `true` |
+
+A plugin that does this promises five things:
+
+1. **One number for one thing.** Every report of it has the same `id`. It is not 0, and nothing else has it until `reset`.
+2. **Each report is whole.** It takes the place of the one before: the fields, the words heard, the times and the alternatives too.
+3. **No report without news.** Report again only when something in it has changed.
+4. **An honest `confidence`.** It says how likely this very report is to stand as it is. "John 3" may be heard perfectly and still be more likely than not to become John 3:16. Measure it if you can, and do not guess high: an action fires on it.
+5. **An end.** The last report has `settled` set to `true`, and it always comes, in `flush` at the latest. If it was nothing after all, the last report has `settled` set to `true` and a `confidence` of 0.
+
+A different `summary` is what counts as a change. When the summary changes after an action has fired, the action fires again with the correction. When only the confidence or another field changes, it does not.
+
+Report early from `on_next`, which is called once for each step of what is heard. The Bible plugin, in `crates/plugins/bible`, is an example.
 
 ## An example
 
@@ -97,7 +122,7 @@ fn found(name: &str, start: f64, end: f64) -> Detection {
         start,
         end,
         fields: Fields::new().with("translation", name),
-        alternatives: Vec::new(),
+        ..Detection::default()
     }
 }
 
@@ -172,7 +197,7 @@ The last lines, from `// Try it`, belong in a test. Leave them out of `src/lib.r
 
 - **Declare every detail in `info`.** The window offers them to the user, and an action that uses any other is refused. If a detail is sometimes missing, mark it with `.optional()`, and leave it out of `fields` when there is none.
 - **Give every detail a value in the example.** The Test button sends it.
-- **Hold back what may still grow.** "Hymn number three" may become "three hundred". Return nothing yet, and decide when more words come, or in `flush`.
+- **Hold back what may still grow.** "Hymn number three" may become "three hundred". Return nothing yet, and decide when more words come, or in `flush`. Or [report it early](#reporting-early).
 - **Be honest about `confidence`.** Users set their actions by it.
 - **Be quick.** `on_text` is called in the middle of listening. Load what is large in `configure`.
 - **Open no connection, start no program, and read only files that the user named in a setting.** People trust that what is said stays on their computer unless they set up an action.
@@ -206,7 +231,7 @@ Then run it over a whole transcript, and read what it finds. No action is fired:
 exauditu plugin test translations sermon.txt
 ```
 
-The transcript is plain text. A line may begin with its time, `[0:12:04]`. The output of `exauditu listen --json` works too, and so does a transcript from ChurchKit.
+It is given to the plugin a word at a time, as speech comes, so early reports are shown too. The transcript is plain text. A line may begin with its time, `[0:12:04]`. The output of `exauditu listen --json` works too, and so does a transcript from ChurchKit.
 
 Before you send it in:
 

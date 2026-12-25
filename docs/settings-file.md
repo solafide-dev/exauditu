@@ -119,7 +119,7 @@ keep_days = 90
 
 ## Logs and transcripts
 
-ExAuditu writes a log each time it listens: what it noticed, and how each action went. It is a text file with one line of JSON for each. What was said is not kept, except the words that were noticed.
+ExAuditu writes a log each time it listens: what it noticed, and how each action went. It is a text file with one line of JSON for each. A detection that grows surer has a line for each step, with the same `id`; the last has `"settled":true`. [The command line](command-line.md#lines-about-what-was-noticed) explains the lines. What was said is not kept, except the words that were noticed.
 
 | System | Where the logs are |
 | --- | --- |

@@ -38,7 +38,7 @@ With **Choose for me**, ExAuditu makes that change by itself. [Speech engines](s
 
 - **Was it named?** ExAuditu hears "John three sixteen". It does not recognize a verse read aloud without saying where it is from.
 - **Is it in the transcript?** If the words came out wrong there, see [The words are wrong](#the-words-are-wrong).
-- **Is it only a little late?** A passage is reported when the words after it are heard, or after a pause of about two seconds. Until then the window shows it only as a guess, beside **Hearing**.
+- **Is it only a little late?** A passage appears about a second after it is named, with a dashed border while it may still change. An action fires when ExAuditu is sure enough for it, which may be a second or two later. See [How sure is sure enough](actions.md#how-sure-is-sure-enough).
 - **The wrong passage for "verse 17"?** ExAuditu works out which passage is meant, and can be mistaken. An action that waits for a click lets you choose. See [the Bible plugin](bible-plugin.md#when-only-verse-17-is-said).
 
 ## A phrase was not noticed
@@ -52,6 +52,9 @@ Look at the log on the Live page. Under each detection is a line for each action
 | It says | What it means |
 | --- | --- |
 | no action | This plugin has no action. Add one under **Plugins**. |
+| Not yet | The detection may still change, and the action may still fire. The reason it has not is beside it. |
+| Corrected | What it fired for turned out to be something else, and it fired again with that |
+| Not corrected | The same, but it did not fire again. The reason is beside it. |
 | Not fired, less sure than 0.85 | The plugin was not sure enough. Lower the action's confidence, or let it wait for a click. |
 | Not fired, only when ... | The action is limited to some detections, and this was not one |
 | Not fired, just fired for the same | It was named twice within a few seconds. See [Quiet time](actions.md#quiet-time). |
@@ -60,6 +63,10 @@ Look at the log on the Live page. Under each detection is a line for each action
 | Failed | It was fired, and did not work. The reason is beside it. |
 
 For what each reason means, see [If an action fails](actions.md#if-an-action-fails). Press **Test** in the action to try it again without a preacher.
+
+## The wrong verse is shown for a moment
+
+If the slides show John 3 and then John 3:16, the action fires before the verse has been named, and is then corrected. That is what a low level does. Raise the action's confidence: from 0.7 it seldom happens. See [How sure is sure enough](actions.md#how-sure-is-sure-enough).
 
 ## The settings file has a mistake
 

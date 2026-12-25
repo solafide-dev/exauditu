@@ -110,6 +110,9 @@ This is what arrives, as the body of a POST:
   "at": "2026-12-24T10:41:02.120-06:00",
   "test": false,
   "id": 7,
+  "revision": 3,
+  "update": "new",
+  "settled": true,
   "plugin": "bible",
   "kind": "reference",
   "summary": "John 11:35",
@@ -135,7 +138,7 @@ This is what arrives, as the body of a POST:
 }
 ```
 
-`start` and `end` are seconds from the beginning of listening. `fields` has the plugin's details. Each of `alternatives` is another passage it may have been, with a `summary` and `fields` of its own.
+`id`, `revision`, `update` and `settled` are for [corrections](#when-what-was-heard-changes). `start` and `end` are seconds from the beginning of listening. `fields` has the plugin's details. Each of `alternatives` is another passage it may have been, with a `summary` and `fields` of its own.
 
 If you set a secret, it is sent in the header `X-ExAuditu-Secret`. The program that receives it should check it, so that nobody else can pretend to be you.
 
@@ -228,15 +231,80 @@ args = ["/church/hymn.sh", "{{number}}"]
 
 ## When an action fires
 
-You choose this for each action, with `fire`:
+A plugin says what it noticed at once, and grows surer as more words are heard. For "John three sixteen" that may be John 3 first, with a confidence of 0.43, then John 3:16 with 0.89, and John 3:16 with 0.97 once the preacher has gone on. An action fires **once** on the way. You choose when, with `fire`:
 
 | Setting | What happens |
 | --- | --- |
-| `"auto"` | It always fires |
-| `"above"` | It fires when the plugin is sure enough. This is how a new action starts, from a confidence of 0.85. |
+| `"auto"` | It fires at once, however unsure the plugin is |
+| `"above"` | It fires as soon as the plugin is sure enough. This is how a new action starts, from a confidence of 0.85. |
 | `"ask"` | It waits in the window for you to click |
 
-A detection that waits shows **Fire** and **Dismiss**. If the plugin was in doubt, it also offers what else it may have been, such as "Use Psalm 118:11". After a minute it goes away by itself, and nothing is fired.
+### How sure is sure enough
+
+A low level is quick, and now and then wrong for a moment. A high one is a little later, and seldom wrong. These are for named passages in recordings of sermons:
+
+| Level | Fires after the last word of the passage, usually | Had to be corrected |
+| --- | --- | --- |
+| At once (`"auto"`) | 0.3 seconds, often before the verse is said | 6 in 10 |
+| 0.5 | 0.8 seconds | 1 in 8 |
+| 0.7 | 0.8 seconds | 1 in 30 |
+| 0.85 | 0.8 seconds | 1 in 35 |
+| 0.95 | 1.1 seconds | none of 157 |
+| Only what is settled | 2 seconds | never |
+
+The times are those of a computer that keeps up easily with the better speech engine. A slower one adds its own delay to each.
+
+- **0.85** is where a new action starts. It fires on a named verse almost at once, and waits with a chapter until it is clear that no verse follows.
+- **0.95** is for when a wrong verse on the screen, even for a second, is worse than a late one. It does not fire for everything: about 1 in 10 named passages never get that far, and a bare "verse 28" never does, for the plugin is at most 0.85 sure of those.
+- **0.7** also fires for a bare "verse 28".
+- **0.5** often shows the chapter first, and then the verse.
+
+### When what was heard changes
+
+If what an action fired for turns out to be something else, it fires again with that. This is a **correction**. When the plugin only grows surer of the same thing, nothing is sent.
+
+Say the slides program should show something as soon as possible:
+
+```toml
+[[plugins.bible.actions]]
+name = "Show it at once"
+type = "api"
+url = "http://192.168.1.20:8080/verse"
+body = '{"ref": "{{reference}}", "revision": {{revision}}, "what": "{{update}}", "final": {{settled}}}'
+fire = "auto"
+```
+
+The preacher says "John three", and after a breath "sixteen". The slides program is sent this, about a second after "three":
+
+```json
+{"ref": "John 3", "revision": 1, "what": "new", "final": false}
+```
+
+And this, about a second after "sixteen":
+
+```json
+{"ref": "John 3:16", "revision": 3, "what": "correction", "final": false}
+```
+
+A program that simply shows what it was sent last needs none of this: it shows John 3, and then John 3:16. For one that does more, these details help:
+
+| Detail | What it says |
+| --- | --- |
+| `{{update}}` | `new` the first time the action fires for something, `correction` after that |
+| `{{revision}}` | Goes up with each report. If two arrive in the wrong order, the higher is the right one. |
+| `{{settled}}` | `true` when it will not change any more |
+
+A webhook also has `id`, which is the same for a detection and its corrections.
+
+- A correction is sent once the plugin is sure enough of the new reading too, and at the latest when it is settled. [Quiet time](#quiet-time) does not hold it back.
+- If the action is [only for some detections](#only-for-some-detections) and the new reading is not one of them, no correction is sent.
+- If it was nothing after all, nothing more is sent. The log says so.
+- To have an action fire once and leave it at that, set `corrections = false`, or untick **Send corrections** in the window.
+- To have it fire only for what will not change, use `only = { settled = true }`.
+
+### Waiting for a click
+
+A detection that waits shows **Fire** and **Dismiss**. If the plugin was in doubt, it also offers what else it may have been, such as "Use Psalm 118:11". While the plugin grows surer, the card changes where it is, and a click fires what it shows then. If that is corrected afterwards, the correction is sent without another click, unless you picked one of the others: your choice stands. After a minute a card goes away by itself, and nothing is fired.
 
 These two work well together. The first acts when the passage is certain. The second lets you decide:
 
@@ -274,7 +342,7 @@ With more than one, all must match: `only = { kind = "explicit", book = "John" }
 
 ## Quiet time
 
-If the same passage is named twice within 5 seconds, the action fires once. Set `quiet` to another number of seconds to change that, or to `0` to fire every time.
+If the same passage is named twice within 5 seconds, the action fires for the first only. Set `quiet` to another number of seconds to change that, or to `0` to fire every time.
 
 ## Try it before Sunday
 

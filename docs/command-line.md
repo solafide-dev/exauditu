@@ -31,12 +31,13 @@ It listens to what the settings file says, or else to the computer's usual input
 
 ```text
 [0:12:04] Turn with me to the gospel of John chapter three verse sixteen for God
-    >> John 3:16
-       Tell the slides computer: fired for John 3:16, 200 OK
+    >> #7 John 3:16 (0.92, may change)
+       Tell the slides computer: fired for #7 John 3:16, 200 OK
+    >> #7 John 3:16 (1.00)
 [0:12:09] so loved the world.
 ```
 
-A line with `>>` is something a plugin noticed. Under it is each action, and how it went. Press Ctrl+C to stop. ExAuditu then waits for actions that are still running; press it again to leave at once.
+A line with `>>` is something a plugin noticed: its number, what it is, and how sure the plugin is. When it grows surer, or hears more, there is another line with the same number, until it is settled. Between them is each action, and how it went. Press Ctrl+C to stop. ExAuditu then waits for actions that are still running; press it again to leave at once.
 
 An action that waits for a click cannot be fired here, since there is nothing to click. It is logged as lapsed.
 
@@ -140,13 +141,13 @@ Shows each plugin, the details it gives to actions, the actions you have set up,
 exauditu plugin test bible sermon.txt
 ```
 
-Shows what a plugin notices in a transcript, and fires nothing. Use it to try a new trigger on last Sunday's words. The transcript can be:
+Shows what a plugin notices in a transcript, and fires nothing. The words are given to it one at a time, so you also see it grow surer, as it does with live speech. Use it to try a new trigger on last Sunday's words. The transcript can be:
 
 - a text file, where a line may begin with its time: `[0:12:04]`;
 - what `exauditu listen --json` wrote;
 - a [ChurchKit](https://github.com/solafide-dev/church-kit) transcript.
 
-`--json` writes one detection to a line.
+`--json` writes one report to a line, with `id`, `revision` and `settled` as [below](#lines-about-what-was-noticed).
 
 ## Action test
 
@@ -220,26 +221,29 @@ Each of these has `at`, the time by the clock on the wall. They are the same lin
 
 | `type` | What happened |
 | --- | --- |
-| `detection` | A plugin noticed something |
-| `waiting` | It waits for a click, for an action set to ask |
-| `waiting_ended` | It no longer waits. `how` is `fired`, `dismissed` or `lapsed`. |
+| `detection` | A plugin noticed something, or has more to say of it |
+| `waiting` | It waits for a click, for an action set to ask. Written again, with the same `id`, when the detection changes. |
+| `waiting_ended` | It no longer waits. `how` is `fired`, `dismissed`, `lapsed`, or `withdrawn` when it was nothing after all. |
 | `action` | An action ran |
 | `problem` | A mistake in the settings, or a plugin that failed. It may come before `started`. |
 
 ```json
-{"at":"2026-12-24T10:41:02.120-06:00","type":"detection","id":7,"plugin":"bible","kind":"reference","summary":"John 11:35","confidence":0.97,"heard":"John eleven thirty five","start":812.4,"end":815.0,"fields":{"reference":"John 11:35","osis":"John.11.35","book":"John","book_number":43,"chapter":11,"verse":35,"end_chapter":11,"end_verse":35,"kind":"explicit","text":"Jesus wept.","heard":"John eleven thirty five","confidence":0.97},"alternatives":[],"actions":[{"action":"Tell the slides computer","does":"fire"}],"no_action":false}
-{"at":"2026-12-24T10:41:02.204-06:00","type":"action","detection":7,"plugin":"bible","action":"Tell the slides computer","kind":"api","summary":"John 11:35","ok":true,"result":"200 OK","reply":"","ms":84,"test":false}
+{"at":"2026-12-24T10:41:02.920-06:00","type":"detection","id":7,"revision":4,"update":"confidence","settled":true,"plugin":"bible","kind":"reference","summary":"John 11:35","confidence":0.97,"heard":"John eleven thirty five","start":812.4,"end":815.0,"fields":{"reference":"John 11:35","osis":"John.11.35","book":"John","book_number":43,"chapter":11,"verse":35,"end_chapter":11,"end_verse":35,"kind":"explicit","text":"Jesus wept.","heard":"John eleven thirty five","confidence":0.97},"alternatives":[],"actions":[{"action":"Tell the slides computer","does":"fired"}],"no_action":false}
+{"at":"2026-12-24T10:41:01.204-06:00","type":"action","detection":7,"revision":2,"update":"new","plugin":"bible","action":"Tell the slides computer","kind":"api","summary":"John 11:35","ok":true,"result":"200 OK","reply":"","ms":84,"test":false}
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `id` | The number of the detection. An `action` or `waiting` line names it as `detection`. |
+| `id` | The number of the detection, the same in every report of it. An `action` or `waiting` line names it as `detection`. |
+| `revision` | Counts the reports of a detection, from 1. Each takes the place of the one before. |
+| `settled` | True for the last report. Until then it may still change. |
+| `update` | What the report changes. `new`: the first. `confidence`: how sure the plugin is, or the words it heard. `correction`: what was found, such as John 3:16 where it was John 3. `withdrawn`: it was nothing after all. For an `action`, `new` or `correction`. |
 | `summary` | The detection in a few words |
 | `heard` | Here, the words that caused it |
 | `fields` | The details of the plugin. They are listed in [Plugins and their details](reference/plugins.md). |
 | `alternatives` | What else it may have been, the likeliest first, each with a `summary` and `fields` |
-| `actions` | What each action does about it: `does` is `fire`, `wait` or `nothing`, and `why` says why nothing |
-| `no_action` | True when nothing fires and nothing waits |
+| `actions` | What each action does about it: `does` is `fire`; `correct`, to fire again with what has changed; `wait`; `fired`, when it did so for an earlier report; or `nothing`. `why` says why nothing, or why no correction. |
+| `no_action` | True when nothing has fired and nothing waits |
 | `ok`, `result`, `reply`, `ms` | For an `action`: whether it worked, one line on how, what came back, and how many milliseconds it took |
 
-A detection is given once and is not corrected. It comes when the words after it are heard, or after a pause: 2 seconds when a verse was named, and 2.5 when only a chapter was, because the verse may still come.
+A detection is reported as soon as something is heard, and again as it grows surer: "John eleven", John 11 at 0.43; then "thirty five", John 11:35 at 0.89. The report with `"settled":true` is the last. It comes when the next words cannot belong to it, or after a pause: 2 seconds when a verse was named, and 2.5 when only a chapter was, because the verse may still come. For a program that wants each detection once and for good, take only the lines that are settled, and leave out those that are `withdrawn`.

@@ -112,10 +112,13 @@ fn changing_a_setting_changes_only_its_line() {
 #[test]
 fn adding_and_removing_leaves_the_rest() {
     let (r, hub) = rig(FILE);
-    let new = action(
-        json!({"name": "log", "type": "command", "program": "/bin/true",
-        "args": ["{{number}}"], "only": {"trigger": "hymn"}, "quiet": 2.5}),
-    );
+    let program = if cfg!(windows) {
+        "C:/true.exe"
+    } else {
+        "/bin/true"
+    };
+    let new = action(json!({"name": "log", "type": "command", "program": program,
+        "args": ["{{number}}"], "only": {"trigger": "hymn"}, "quiet": 2.5}));
     hub.save_action("phrases", None, &new).unwrap();
     hub.set_log(&LogSettings {
         keep_days: 7,

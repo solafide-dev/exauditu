@@ -49,7 +49,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
       - name: Test a stream that drops, with ffmpeg
         if: runner.os == 'Linux'
         run: cargo test -p exauditu-speech --lib -- --ignored

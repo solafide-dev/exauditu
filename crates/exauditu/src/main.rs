@@ -4,6 +4,7 @@ mod show;
 
 use anyhow::{bail, Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use exauditu_core::{cli, paths, settings_file, Hub, Piece};
 use exauditu_speech::audio::{self, Channel, PcmFormat, PcmSample, Source};
 use exauditu_speech::choose::{self, Machine};
 use exauditu_speech::live::{self, NoticeCode, Plan, What};
@@ -12,21 +13,30 @@ use exauditu_speech::{models, EngineKind};
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
-/// Listens to live audio, writes down what is said, and finds the Bible references in it.
-/// Everything happens on this computer.
+/// Listens to live audio, writes down what is said, notices Bible passages and phrases of
+/// your own in it, and does what you have set up. Everything happens on this computer.
 #[derive(Parser)]
-#[command(name = "exauditu", version)]
+#[command(
+    name = "exauditu",
+    version,
+    arg_required_else_help = true,
+    args_conflicts_with_subcommands = true
+)]
 struct Cli {
+    /// Run without a window: listen to what the settings file says, as the window would
+    #[arg(long)]
+    headless: bool,
+
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Listen, and show the words and Bible references as they are spoken
+    /// Listen: show the words and what the plugins notice, and fire the actions set up
     Listen(Listen),
     /// List the sound inputs of this computer
     Devices {
@@ -50,8 +60,52 @@ enum Command {
         #[command(subcommand)]
         what: Option<ModelsCommand>,
     },
+    /// List the plugins, the details each gives, and the actions set up
+    Plugins {
+        /// Write JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Try a plugin
+    Plugin {
+        #[command(subcommand)]
+        what: PluginCommand,
+    },
+    /// Try an action
+    Action {
+        #[command(subcommand)]
+        what: ActionCommand,
+    },
     /// Make the settings file if there is none, and say where it is
     Settings,
+}
+
+#[derive(Subcommand)]
+enum PluginCommand {
+    /// Show what a plugin notices in a transcript. No action is fired
+    Test {
+        /// The plugin: bible or phrases
+        plugin: String,
+        /// A text file, what "exauditu listen --json" wrote, or a ChurchKit transcript
+        transcript: PathBuf,
+        /// Write JSON, one detection to a line
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ActionCommand {
+    /// Fire an action once, with the plugin's example
+    Test {
+        /// The plugin the action belongs to: bible or phrases
+        plugin: String,
+        /// The action's name
+        action: String,
+        /// Write JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -65,14 +119,14 @@ enum ModelsCommand {
     },
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 struct Threads {
     /// Processor threads for the engine. Usually half the computer's cores
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(1..=64))]
     threads: Option<u8>,
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 struct Listen {
     /// The sound input: its name, or part of it. Usually the computer's default
     #[arg(long, value_name = "NAME", conflicts_with_all = ["file", "stream", "stdin"])]
@@ -122,9 +176,10 @@ struct Listen {
     json: bool,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, Default, ValueEnum)]
 enum Format {
     /// 16-bit whole numbers, little-endian
+    #[default]
     S16le,
     /// 32-bit decimals, little-endian
     F32le,
@@ -146,8 +201,42 @@ fn broken_pipe(e: &anyhow::Error) -> bool {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    match cli.command {
+    let Some(command) = cli.command else {
+        // The window hears a file at the pace it was spoken.
+        return listen(Listen {
+            real_time: true,
+            ..Listen::default()
+        });
+    };
+    match command {
         Command::Listen(args) => listen(args),
+        Command::Plugins { json } => print(&cli::plugins(&hub()?, json)),
+        Command::Plugin {
+            what:
+                PluginCommand::Test {
+                    plugin,
+                    transcript,
+                    json,
+                },
+        } => print(
+            &cli::plugin_test(&hub()?, &plugin, &transcript, json).map_err(anyhow::Error::msg)?,
+        ),
+        Command::Action {
+            what:
+                ActionCommand::Test {
+                    plugin,
+                    action,
+                    json,
+                },
+        } => {
+            let (ok, text) =
+                cli::action_test(&hub()?, &plugin, &action, json).map_err(anyhow::Error::msg)?;
+            print(&text)?;
+            if !ok {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Command::Devices { json } => devices(json),
         Command::Check { again, with, json } => check(again, with, json),
         Command::Models { what } => match what.unwrap_or(ModelsCommand::List) {
@@ -160,12 +249,26 @@ fn run(cli: Cli) -> Result<()> {
             }
         },
         Command::Settings => {
-            let path = settings::create()?;
+            let path = settings::path()?;
+            settings_file::create(&path).map_err(anyhow::Error::msg)?;
             writeln!(std::io::stdout(), "{}", path.display())?;
             Ok(())
         }
     }
 }
+
+fn print(text: &str) -> Result<()> {
+    Ok(std::io::stdout().write_all(text.as_bytes())?)
+}
+
+/// The plugins and actions as they are set up, for looking at or trying.
+fn hub() -> Result<Hub> {
+    let file = paths::settings_file().map_err(anyhow::Error::msg)?;
+    Hub::open(file, None, |_| {}).map_err(anyhow::Error::msg)
+}
+
+/// How long to wait, once listening is over, for actions that are still running.
+const LAST_ACTIONS: Duration = Duration::from_secs(60);
 
 fn listen(args: Listen) -> Result<()> {
     let settings = settings::load()?;
@@ -193,16 +296,32 @@ fn listen(args: Listen) -> Result<()> {
     } else {
         settings.audio.source(args.real_time)?
     };
-    let channel = args.channel.map_or(settings.audio.channel(), Channel::Only);
+    let channel = match args.channel {
+        Some(c) => Channel::Only(c),
+        // The channel in the settings is one of the sound input's.
+        None if matches!(source, Source::Device(_)) => {
+            settings.audio.channel.map_or(Channel::Mix, Channel::Only)
+        }
+        None => Channel::Mix,
+    };
     let threads = args
         .with
         .threads
         .map(usize::from)
         .or(settings.speech.threads);
+    let stop = Arc::new(AtomicBool::new(false));
+    let show = Arc::new(show::Screen::new(args.json, stop.clone()));
+    let to = show.clone();
+    // Opened before the engine, so that a mistake in an action is seen at once.
+    let hub = Hub::open(
+        paths::settings_file().map_err(anyhow::Error::msg)?,
+        Some(paths::data_dir().map_err(anyhow::Error::msg)?),
+        move |event| to.noticed(event),
+    )
+    .map_err(anyhow::Error::msg)?;
     let plan = plan(args.engine, &settings, threads)?;
     let auto = plan.fallback.is_some();
 
-    let stop = Arc::new(AtomicBool::new(false));
     let asked = stop.clone();
     ctrlc::set_handler(move || {
         // Asked twice: do not wait for the last words.
@@ -211,26 +330,47 @@ fn listen(args: Listen) -> Result<()> {
         }
     })?;
 
-    let mut show = show::Show::new(args.json);
-    let mut failed = None;
     let mut fault = false;
-    live::listen(plan, source, channel, stop.clone(), &mut |event| {
-        if let What::Notice(n) = &event.what {
-            if auto && n.code == NoticeCode::EngineChanged {
-                let _ = choose::remember_fell_behind();
+    let stopped = OnceLock::new();
+    let result = live::listen(plan, source, channel, stop, &mut |event| {
+        match &event.what {
+            What::Started { .. } => {
+                if let Err(e) = hub.start_session() {
+                    eprintln!("There will be no log this time: {e}");
+                }
             }
-            fault |= n.code == NoticeCode::SourceFailed;
-        }
-        if failed.is_none() {
-            if let Err(e) = show.event(&event) {
-                failed = Some(e);
-                stop.store(true, Ordering::Relaxed);
+            What::Notice(n) => {
+                if auto && n.code == NoticeCode::EngineChanged {
+                    let _ = choose::remember_fell_behind();
+                }
+                fault |= n.code == NoticeCode::SourceFailed;
             }
+            What::Settled(p) => hub.on_text(&Piece {
+                text: p.text.clone(),
+                start: p.start,
+                end: p.end,
+            }),
+            What::Pause => hub.flush(),
+            // Told when the last action is over too.
+            What::Stopped => {
+                let _ = stopped.set(event);
+                return;
+            }
+            _ => (),
         }
-    })?;
-    if let Some(e) = failed {
-        return Err(e.into());
+        show.event(&event);
+    });
+    hub.end_session();
+    // There is nobody here to click.
+    hub.lapse_all();
+    if !hub.wait_idle(LAST_ACTIONS) {
+        eprintln!("Some actions were still running, and were left.");
     }
+    if let Some(event) = stopped.get() {
+        show.event(event);
+    }
+    result?;
+    show.result()?;
     if fault {
         bail!("the sound stopped before its end");
     }
@@ -441,4 +581,64 @@ fn fetch(engine: EngineKind) -> Result<()> {
         eprintln!();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// Each command, and each of its options, is in the guide.
+    #[test]
+    fn the_guide_has_every_command() {
+        let guide = include_str!("../../../docs/command-line.md");
+        fn look(command: &clap::Command, path: &str, guide: &str) {
+            for a in command.get_arguments() {
+                if let Some(long) = a.get_long() {
+                    assert!(
+                        guide.contains(&format!("--{long}")),
+                        "{path} --{long} is not in docs/command-line.md"
+                    );
+                }
+            }
+            for c in command.get_subcommands() {
+                let path = format!("{path} {}", c.get_name());
+                if !c.has_subcommands() {
+                    // `models list` is written without the program's name.
+                    assert!(
+                        guide.contains(path.trim_start_matches("exauditu ")),
+                        "{path} is not in docs/command-line.md"
+                    );
+                }
+                look(c, &path, guide);
+            }
+        }
+        let command = Cli::command();
+        command.clone().debug_assert();
+        look(&command, "exauditu", guide);
+    }
+
+    #[test]
+    fn without_a_window_nothing_more_is_needed() {
+        let cli = Cli::try_parse_from(["exauditu", "--headless"]).unwrap();
+        assert!(cli.headless && cli.command.is_none());
+        assert!(Cli::try_parse_from(["exauditu"]).is_err());
+        let Some(Command::Action {
+            what:
+                ActionCommand::Test {
+                    plugin,
+                    action,
+                    json,
+                },
+        }) = Cli::try_parse_from(["exauditu", "action", "test", "bible", "Tell the slides"])
+            .unwrap()
+            .command
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (plugin.as_str(), action.as_str(), json),
+            ("bible", "Tell the slides", false)
+        );
+    }
 }

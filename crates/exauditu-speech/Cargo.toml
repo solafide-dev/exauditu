@@ -1,6 +1,6 @@
 [package]
 name = "exauditu-speech"
-description = "ExAuditu: live speech to text on this computer, and what is found in it"
+description = "ExAuditu: live speech to text on this computer"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +11,6 @@ repository.workspace = true
 whisper = ["dep:whisper-rs"]
 
 [dependencies]
-exauditu-scripture = { path = "../exauditu-scripture", features = ["bsb"] }
 anyhow = "1"
 cpal = "0.18.2"
 dirs = "7"
@@ -32,3 +31,6 @@ whisper-rs = { version = "=0.16.0", optional = true, features = ["metal"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 whisper-rs = { version = "=0.16.0", optional = true, features = ["vulkan"] }
+
+[dev-dependencies]
+exauditu-core = { path = "../exauditu-core" }

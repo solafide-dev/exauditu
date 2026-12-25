@@ -1,23 +1,66 @@
 //! Writing events out: for a person, or as JSON for a program.
 
+use exauditu_core::{Does, Event as Noticed, What as Thing};
 use exauditu_speech::engine::join;
-use exauditu_speech::live::{Event, Spoken, State, What};
-use std::collections::HashMap;
-use std::io::{Result, Stdout, Write};
+use exauditu_speech::live::{Event, Spoken, What};
+use std::io::{Error, Result, Stdout, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-pub struct Show<W: Write = Stdout> {
+/// Standard output, for the listening and for the actions, which finish on threads of their
+/// own. If it cannot be written to, listening is stopped.
+pub struct Screen {
+    show: Mutex<(Show, Option<Error>)>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Screen {
+    pub fn new(json: bool, stop: Arc<AtomicBool>) -> Self {
+        Screen {
+            show: Mutex::new((Show::new(json), None)),
+            stop,
+        }
+    }
+
+    pub fn event(&self, event: &Event) {
+        self.write(|s| s.event(event));
+    }
+
+    pub fn noticed(&self, event: &Noticed) {
+        self.write(|s| s.noticed(event));
+    }
+
+    /// What went wrong, if anything did.
+    pub fn result(&self) -> Result<()> {
+        self.lock().1.take().map_or(Ok(()), Err)
+    }
+
+    fn lock(&self) -> MutexGuard<'_, (Show, Option<Error>)> {
+        self.show.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn write(&self, write: impl FnOnce(&mut Show) -> Result<()>) {
+        let (show, failed) = &mut *self.lock();
+        if failed.is_none() {
+            if let Err(e) = write(show) {
+                *failed = Some(e);
+                self.stop.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+struct Show<W: Write = Stdout> {
     out: W,
     json: bool,
     /// The phrase on the line being written, and how many of its words are on it.
     phrase: Option<(u64, usize)>,
     /// Whether the cursor is part way along a line.
     along: bool,
-    /// References shown, by number, while they may still change.
-    shown: HashMap<u64, String>,
 }
 
 impl Show {
-    pub fn new(json: bool) -> Self {
+    fn new(json: bool) -> Self {
         Show::to(std::io::stdout(), json)
     }
 }
@@ -29,13 +72,15 @@ impl<W: Write> Show<W> {
             json,
             phrase: None,
             along: false,
-            shown: HashMap::new(),
         }
     }
 
-    pub fn event(&mut self, event: &Event) -> Result<()> {
-        // For a meter that moves, which neither of these is.
-        if matches!(event.what, What::Level { .. }) {
+    fn event(&mut self, event: &Event) -> Result<()> {
+        // For a meter that moves, and for the plugins. Neither is for a reader.
+        if matches!(
+            event.what,
+            What::Level { .. } | What::Settled(_) | What::Pause
+        ) {
             return Ok(());
         }
         if self.json {
@@ -55,29 +100,67 @@ impl<W: Write> Show<W> {
                 self.end_line()?;
                 self.phrase = None;
             }
-            What::Reference(r) => {
-                let before = if r.state == State::Early {
-                    self.shown.insert(r.id, r.reference.clone())
-                } else {
-                    self.shown.remove(&r.id)
-                };
-                let line = match (r.state, before) {
-                    (State::Withdrawn, _) => format!("not {}", r.reference),
-                    (_, Some(b)) if b == r.reference => return Ok(()),
-                    _ => r.reference.clone(),
-                };
-                self.end_line()?;
-                writeln!(self.out, "    >> {line}")?;
-            }
             What::Notice(n) => {
                 self.end_line()?;
                 writeln!(self.out, "    ** {}", n.text)?;
             }
-            What::Level { .. } => (),
+            What::Level { .. } | What::Settled(_) | What::Pause => (),
             What::Stopped => {
                 self.end_line()?;
                 writeln!(self.out, "Stopped.")?;
             }
+        }
+        self.out.flush()
+    }
+
+    /// What a plugin noticed, or what became of an action.
+    fn noticed(&mut self, event: &Noticed) -> Result<()> {
+        if self.json {
+            writeln!(self.out, "{}", event.to_json())?;
+            return self.out.flush();
+        }
+        match &event.what {
+            Thing::Detection(d) => {
+                self.end_line()?;
+                write!(self.out, "    >> {}", d.summary)?;
+                for a in &d.alternatives {
+                    write!(self.out, ", or {}", a.summary)?;
+                }
+                writeln!(self.out)?;
+                for a in d.actions.iter().filter(|a| a.does == Does::Nothing) {
+                    let why = a.why.as_deref().unwrap_or_default();
+                    writeln!(self.out, "       {}: not fired, {why}", a.action)?;
+                }
+            }
+            Thing::Waiting(w) => {
+                self.end_line()?;
+                let actions = w.actions.join(", ");
+                writeln!(
+                    self.out,
+                    "       {actions}: not fired, because it waits for a click and there is no window"
+                )?;
+            }
+            Thing::Action(r) => {
+                self.end_line()?;
+                let how = if r.ok { "fired" } else { "FAILED" };
+                writeln!(
+                    self.out,
+                    "       {}: {how} for {}, {}",
+                    r.action, r.summary, r.result
+                )?;
+            }
+            Thing::Problem(p) => {
+                self.end_line()?;
+                let about: Vec<&str> = [p.plugin.as_str(), p.action.as_deref().unwrap_or_default()]
+                    .into_iter()
+                    .filter(|a| !a.is_empty())
+                    .collect();
+                let about = about.join(", ");
+                let colon = if about.is_empty() { "" } else { ": " };
+                writeln!(self.out, "    ** Problem: {about}{colon}{}", p.text)?;
+            }
+            // Here nobody can click, which was said when it began to wait.
+            Thing::WaitingEnded(_) => (),
         }
         self.out.flush()
     }
@@ -180,11 +263,68 @@ mod tests {
         );
     }
 
+    /// A sermon through the hub, as it is shown.
+    fn heard(json: bool) -> String {
+        let settings = r#"{"plugins": {"bible": {"actions": [
+            {"name": "Ask first", "type": "command", "program": "/bin/true", "fire": "ask"},
+            {"name": "Never", "type": "command", "program": "/bin/true", "only": {"book": "Jude"}},
+            {"name": "Broken", "type": "webhook", "url": "http://127.0.0.1:1/", "fire": "auto"}
+        ]}}}"#
+            .replace(
+                "/bin/true",
+                if cfg!(windows) {
+                    "C:/true.exe"
+                } else {
+                    "/bin/true"
+                },
+            );
+        let show = Arc::new(Mutex::new(Show::to(Vec::new(), json)));
+        let to = show.clone();
+        let hub = exauditu_core::Hub::new(serde_json::from_str(&settings).unwrap(), move |e| {
+            to.lock().unwrap().noticed(e).unwrap()
+        });
+        hub.on_text(&exauditu_core::Piece {
+            text: "Turn to Mark 11:11.".into(),
+            start: 1.0,
+            end: 2.0,
+        });
+        hub.end_session();
+        hub.lapse_all();
+        assert!(hub.wait_idle(std::time::Duration::from_secs(10)));
+        let out = std::mem::take(&mut show.lock().unwrap().out);
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn what_was_noticed_and_done() {
+        let got = heard(false);
+        let mut lines = got.lines();
+        assert_eq!(lines.next(), Some("    >> Mark 11:11"));
+        assert_eq!(
+            lines.next(),
+            Some("       Never: not fired, only when book is Jude")
+        );
+        assert!(got.contains("       Ask first: not fired, because it waits for a click"));
+        assert!(got.contains("       Broken: FAILED for Mark 11:11, "));
+        assert_eq!(got.lines().count(), 4);
+
+        let types: Vec<String> = heard(true)
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["type"].to_string())
+            .collect();
+        assert_eq!(types[..2], ["\"detection\"", "\"waiting\""]);
+        assert!(
+            types.contains(&"\"waiting_ended\"".into()) && types.contains(&"\"action\"".into())
+        );
+        assert_eq!(types.len(), 4);
+    }
+
     #[test]
     fn one_line_of_json_for_each_event() {
         let got = written(
             vec![
                 What::Level { peak: 0.5 },
+                What::Pause,
                 What::Partial(spoken(0, "a \"b\"", 1)),
                 What::Stopped,
             ],

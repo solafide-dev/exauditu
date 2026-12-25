@@ -1,11 +1,9 @@
 //! Listening: sound in, events out.
 
 use crate::audio::{self, Channel, Heard, Queue, Source};
-use crate::engine::{Engine, EngineKind, Phrase, Update, Word, SAMPLE_RATE};
+use crate::engine::{join, Engine, EngineKind, Phrase, Update, Word, SAMPLE_RATE};
 use anyhow::Result;
-use exauditu_scripture::{BibleText, Detector, Kind, Point, Reference, Session, TimedSegment};
 use serde::Serialize;
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -36,8 +34,11 @@ pub enum What {
     Partial(Spoken),
     /// A phrase that is over and will not change.
     Final(Spoken),
-    /// A Bible reference. The same `id` again is a correction of it.
-    Reference(Found),
+    /// Words that will not change, each given once and in order. For whatever acts on what
+    /// is said; to show it, [`What::Partial`] and [`What::Final`] are enough.
+    Settled(Piece),
+    /// The speaker has paused, so what was said last is complete. Given once for each pause.
+    Pause,
     Notice(Notice),
     /// How loud the sound coming in is, for a meter: the peak since the last, 0 to 1.
     /// About ten times a second.
@@ -58,41 +59,12 @@ pub struct Spoken {
     pub words: Vec<Word>,
 }
 
-/// How sure it is that a reference has been heard to its end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum State {
-    /// Right if nothing more is said: "John 3" may yet be "John 3:16".
-    Early,
-    /// The phrase went on to something else, so this is the reference.
-    Certain,
-    /// The words that followed showed it was none.
-    Withdrawn,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct Found {
-    pub id: u64,
-    pub state: State,
-    /// As it is written: "John 3:16-18".
-    pub reference: String,
-    pub book: String,
-    /// 1 is Genesis, 66 Revelation.
-    pub book_number: usize,
-    pub from: Point,
-    pub to: Point,
-    /// More verses, when a list was named: the 18 of "John 3:16, 18".
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub also: Vec<Point>,
-    pub kind: Kind,
-    pub confidence: f32,
-    /// The words it was found in.
+/// A few words, with when they were said.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Piece {
     pub text: String,
     pub start: f64,
     pub end: f64,
-    /// Other passages a bare "verse 17" may mean, the likeliest first.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub alternatives: Vec<String>,
 }
 
 /// Something a person should know.
@@ -170,7 +142,7 @@ fn run(
 ) -> Result<()> {
     let begun = Instant::now();
     let mut samples = 0usize;
-    let mut follow = Follower::new();
+    let mut follow = Follower::default();
     let mut watch = Watch::default();
     let mut places = Places::new(0.0, 0);
     let mut say = |samples: usize, what: What| {
@@ -231,15 +203,21 @@ fn run(
                 fault = e;
                 break;
             }
-            Heard::Nothing => continue,
+            Heard::Nothing => {
+                // An input that was unplugged gives no silence to measure.
+                if follow.silent() {
+                    say(samples, What::Pause);
+                }
+                continue;
+            }
         };
         for u in updates {
-            for what in follow.update(places.put(u), seconds(samples)) {
+            for what in follow.update(places.put(u)) {
                 say(samples, what);
             }
         }
-        for what in follow.quiet(seconds(samples)) {
-            say(samples, what);
+        if follow.paused(seconds(samples)) {
+            say(samples, What::Pause);
         }
         let behind = queue.behind();
         if !watch.behind(begun.elapsed().as_secs_f64(), behind) {
@@ -256,7 +234,7 @@ fn run(
         match load(next) {
             Ok(new) => {
                 for u in engine.finish()? {
-                    for what in follow.update(places.put(u), seconds(samples)) {
+                    for what in follow.update(places.put(u)) {
                         say(samples, what);
                     }
                 }
@@ -283,12 +261,12 @@ fn run(
         }
     }
     for u in engine.finish()? {
-        for what in follow.update(places.put(u), seconds(samples)) {
+        for what in follow.update(places.put(u)) {
             say(samples, what);
         }
     }
-    for what in follow.finish() {
-        say(samples, what);
+    if follow.paused(f64::INFINITY) {
+        say(samples, What::Pause);
     }
     if let Some(e) = fault {
         let text = format!("The sound stopped: {e:#}");
@@ -392,74 +370,23 @@ impl Watch {
     }
 }
 
-/// With no new word for this long, a reference is taken to be over.
-const QUIET: f64 = 2.5;
-/// A word the engine may still add to is used for an early answer once this old, by when
-/// it rarely does ("six" that becomes "sixteen").
-const LIKELY_WHOLE: f64 = 0.3;
+/// With no new word for this many seconds, the speaker has paused.
+const PAUSE: f64 = 2.5;
 
-/// "Twenty" is as likely as not the start of "twenty four", which would show a wrong verse
-/// for a moment. An answer that ends with such a word waits this long for the rest.
-const MORE_TO_COME: f64 = 0.9;
-
-fn may_go_on(word: &str, book: usize) -> bool {
-    const PSALMS: usize = 19;
-    let word = word
-        .trim_matches(|c: char| !c.is_alphanumeric())
-        .to_lowercase();
-    match word.as_str() {
-        "twenty" | "thirty" | "forty" | "fifty" | "sixty" | "seventy" | "eighty" | "ninety"
-        | "hundred" => true,
-        // "Psalm one", "nineteen".
-        "one" => book == PSALMS,
-        _ => false,
-    }
-}
-
-/// Whisper writes "Proverbs..." when the speaker stops for a moment before "28:13". The
-/// dots are not the end of anything.
-fn for_detector(word: &str) -> &str {
-    word.trim_end_matches("...").trim_end_matches('\u{2026}')
-}
-
-/// Follows the transcript with the reference detector.
+/// Knows which words have been given out as settled.
+#[derive(Default)]
 struct Follower {
-    session: Session,
-    /// The phrase being spoken, and how many of its words the detector has.
+    /// The phrase being spoken, and how many of its words have been given.
     phrase: u64,
     given: usize,
     next_phrase: u64,
-    /// The last words given: where each is in the session's text, and when it was said.
-    places: VecDeque<(usize, usize, f64, f64)>,
-    length: usize,
-    /// When the last word given ended, until a silence after it has been dealt with.
-    last: Option<f64>,
-    /// An early answer is waiting to see whether its last number goes on.
-    waiting: bool,
-    /// References given early and not yet certain.
-    early: Vec<Found>,
-    early_places: Vec<(usize, usize)>,
-    next_id: u64,
+    /// When the last word given ended, and when it was given, until the pause after it has
+    /// been told.
+    last: Option<(f64, Instant)>,
 }
 
 impl Follower {
-    fn new() -> Self {
-        Follower {
-            session: Detector::default().with_bible(BibleText::bsb()).session(),
-            phrase: 0,
-            given: 0,
-            next_phrase: 0,
-            places: VecDeque::new(),
-            length: 0,
-            last: None,
-            waiting: false,
-            early: Vec::new(),
-            early_places: Vec::new(),
-            next_id: 0,
-        }
-    }
-
-    fn update(&mut self, u: Update, heard: f64) -> Vec<What> {
+    fn update(&mut self, u: Update) -> Vec<What> {
         let (phrase, over) = match u {
             Update::Partial(p) => (p, false),
             Update::Final(p) => (p, true),
@@ -471,146 +398,40 @@ impl Follower {
         let settled = if over {
             phrase.words.len()
         } else {
-            phrase.settled
+            phrase.settled.min(phrase.words.len())
         };
-        let mut out = Vec::new();
-        let mut certain = Vec::new();
-        for w in phrase.words.iter().take(settled).skip(self.given) {
-            let piece = self.place(w);
-            certain.extend(self.session.push(&piece));
-            self.last = Some(w.end);
-        }
+        let new = phrase.words.get(self.given..settled).unwrap_or_default();
+        let piece = new.first().zip(new.last()).map(|(first, last)| Piece {
+            text: join(new),
+            start: first.start,
+            end: last.end,
+        });
         self.given = self.given.max(settled);
-        let tail = phrase
-            .words
-            .get(settled)
-            .filter(|w| heard - w.end >= LIKELY_WHOLE)
-            .cloned();
         let spoken = spoken(phrase, settled);
-        out.push(if over {
+        let mut out = vec![if over {
             What::Final(spoken)
         } else {
             What::Partial(spoken)
-        });
-        self.report(certain, tail.as_ref(), heard, &mut out);
-        out
-    }
-
-    /// Nothing new was said. After a while, what is held is settled.
-    fn quiet(&mut self, heard: f64) -> Vec<What> {
-        let mut out = Vec::new();
-        if self.last.is_some_and(|end| heard - end >= QUIET) {
-            self.last = None;
-            let certain = self.session.flush();
-            self.report(certain, None, heard, &mut out);
-        } else if self.waiting {
-            self.report(Vec::new(), None, heard, &mut out);
+        }];
+        if let Some(piece) = piece {
+            self.last = Some((piece.end, Instant::now()));
+            out.push(What::Settled(piece));
         }
         out
     }
 
-    fn finish(&mut self) -> Vec<What> {
-        self.quiet(f64::INFINITY)
+    /// Whether a pause has just come to be, now that this much sound has been heard.
+    fn paused(&mut self, heard: f64) -> bool {
+        self.last
+            .take_if(|(end, _)| heard - *end >= PAUSE)
+            .is_some()
     }
 
-    /// Remember where a word goes in the session's text.
-    fn place(&mut self, w: &Word) -> TimedSegment {
-        let text = for_detector(&w.text);
-        let start = if self.length == 0 { 0 } else { self.length + 1 };
-        self.length = start + text.len();
-        self.places.push_back((start, self.length, w.start, w.end));
-        if self.places.len() > 400 {
-            self.places.pop_front();
-        }
-        TimedSegment {
-            start: w.start,
-            text: text.to_string(),
-        }
-    }
-
-    fn report(
-        &mut self,
-        certain: Vec<Reference>,
-        tail: Option<&Word>,
-        heard: f64,
-        out: &mut Vec<What>,
-    ) {
-        self.waiting = false;
-        let segment = tail.map(|w| TimedSegment {
-            start: w.start,
-            text: for_detector(&w.text).to_string(),
-        });
-        let early = self.session.preview(segment.as_ref());
-        let mut old: Vec<_> = std::mem::take(&mut self.early)
-            .into_iter()
-            .zip(std::mem::take(&mut self.early_places))
-            .collect();
-        let certain = certain.into_iter().map(|r| (r, State::Certain));
-        for (r, state) in certain.chain(early.into_iter().map(|r| (r, State::Early))) {
-            let place = (r.start, r.end);
-            let before = old
-                .iter()
-                .position(|(_, (start, end))| r.start < *end && *start < r.end)
-                .map(|i| old.remove(i).0);
-            let id = before.as_ref().map_or(self.next_id, |b| b.id);
-            let found = self.found(r, id, state, tail);
-            let last_word = found.text.rsplit(' ').next().unwrap_or_default();
-            if state == State::Early
-                && heard - found.end < MORE_TO_COME
-                && may_go_on(last_word, found.book_number)
-            {
-                // Leave what was shown as it is.
-                self.waiting = true;
-                if let Some(b) = before {
-                    self.early.push(b);
-                    self.early_places.push(place);
-                }
-                continue;
-            }
-            let news = before.is_none_or(|b| {
-                state == State::Certain
-                    || b.reference != found.reference
-                    || b.alternatives != found.alternatives
-            });
-            self.next_id = self.next_id.max(id + 1);
-            if state == State::Early {
-                self.early.push(found.clone());
-                self.early_places.push(place);
-            }
-            if news {
-                out.push(What::Reference(found));
-            }
-        }
-        for (mut gone, _) in old {
-            gone.state = State::Withdrawn;
-            out.push(What::Reference(gone));
-        }
-    }
-
-    fn found(&self, r: Reference, id: u64, state: State, tail: Option<&Word>) -> Found {
-        let within = self.places.iter().filter(|p| r.start < p.1 && p.0 < r.end);
-        let end = if r.end > self.length {
-            tail.map(|w| w.end)
-        } else {
-            within.clone().next_back().map(|p| p.3)
-        };
-        let start = r.time.unwrap_or(0.0);
-        Found {
-            id,
-            state,
-            reference: r.reference,
-            book: r.book,
-            book_number: r.book_number,
-            from: r.start_point,
-            to: r.end_point,
-            also: r.extra,
-            kind: r.kind,
-            confidence: (r.confidence * 100.0).round() / 100.0,
-            text: r.text.replace('\n', " "),
-            start,
-            end: end.unwrap_or(start),
-            alternatives: r.alternatives.into_iter().map(|a| a.reference).collect(),
-        }
+    /// The same by the clock, when no sound comes in.
+    fn silent(&mut self) -> bool {
+        self.last
+            .take_if(|(_, given)| given.elapsed().as_secs_f64() >= PAUSE)
+            .is_some()
     }
 }
 
@@ -647,113 +468,49 @@ mod tests {
         }
     }
 
-    fn found(events: &[What]) -> Vec<(u64, State, &str)> {
-        events
-            .iter()
-            .filter_map(|e| match e {
-                What::Reference(f) => Some((f.id, f.state, f.reference.as_str())),
-                _ => None,
-            })
-            .collect()
+    fn settled(events: &[What]) -> Option<(&str, f64, f64)> {
+        events.iter().find_map(|e| match e {
+            What::Settled(p) => Some((p.text.as_str(), p.start, p.end)),
+            _ => None,
+        })
     }
 
     #[test]
-    fn a_reference_is_given_early_then_corrected_then_certain() {
-        let mut f = Follower::new();
-        let got = f.update(Update::Partial(line(0, 0.0, "turn to John three", 4)), 1.6);
-        assert_eq!(found(&got), [(0, State::Early, "John 3")]);
-        let got = f.update(
-            Update::Partial(line(0, 0.0, "turn to John three sixteen", 5)),
-            2.2,
-        );
-        assert_eq!(found(&got), [(0, State::Early, "John 3:16")]);
-        // Nothing changed, so nothing is said again.
-        let got = f.update(
-            Update::Partial(line(0, 0.0, "turn to John three sixteen", 5)),
-            2.4,
-        );
-        assert_eq!(found(&got), []);
-        let got = f.update(
-            Update::Partial(line(0, 0.0, "turn to John three sixteen it says", 7)),
-            3.0,
-        );
-        assert_eq!(found(&got), [(0, State::Certain, "John 3:16")]);
-        let Some(What::Reference(r)) = got.last() else {
-            panic!()
-        };
-        assert_eq!((r.text.as_str(), r.start), ("John three sixteen", 0.8));
-        assert!((r.end - 1.9).abs() < 1e-9);
+    fn each_word_is_given_once_and_only_when_settled() {
+        let mut f = Follower::default();
+        let got = f.update(Update::Partial(line(0, 0.0, "turn to", 0)));
+        assert!(matches!(&got[..], [What::Partial(_)]));
+        let got = f.update(Update::Partial(line(0, 0.0, "turn to John three", 2)));
+        assert_eq!(settled(&got), Some(("turn to", 0.0, 0.7)));
+        let got = f.update(Update::Partial(line(0, 0.0, "turn to John three", 2)));
+        assert_eq!(settled(&got), None);
+        // Punctuation that came late goes back against its word.
+        let got = f.update(Update::Final(line(0, 0.0, "turn to John three .", 2)));
+        assert!(matches!(got[0], What::Final(_)));
+        assert_eq!(settled(&got).unwrap().0, "John three.");
+        // The next phrase begins again, and a final may come with no partial before it.
+        let got = f.update(Update::Final(line(1, 3.0, "Verse 16.", 0)));
+        assert_eq!(settled(&got).unwrap().0, "Verse 16.");
     }
 
     #[test]
-    fn a_silence_settles_what_is_held() {
-        let mut f = Follower::new();
-        f.update(Update::Partial(line(0, 0.0, "read Romans eight", 3)), 1.2);
-        assert!(f.quiet(2.0).is_empty());
-        let got = f.quiet(4.0);
-        assert_eq!(found(&got), [(0, State::Certain, "Romans 8")]);
-        assert!(f.quiet(9.0).is_empty());
-        let got = f.update(Update::Final(line(1, 9.0, "verse twenty eight.", 3)), 10.5);
-        assert_eq!(found(&got), [(1, State::Certain, "Romans 8:28")]);
-    }
-
-    #[test]
-    fn a_pause_written_as_dots() {
-        let mut f = Follower::new();
-        f.update(Update::Final(line(0, 0.0, "So Proverbs...", 2)), 1.2);
-        let got = f.update(Update::Final(line(1, 2.0, "2813 says", 2)), 3.2);
-        assert_eq!(found(&got), [(0, State::Certain, "Proverbs 28:13")]);
-        let mut f = Follower::new();
-        let first = f.update(Update::Final(line(0, 0.0, "a distant mark...", 3)), 1.6);
-        let then = f.update(Update::Final(line(1, 2.0, "One arrow flew.", 3)), 3.6);
-        assert_eq!(
-            (found(&first), found(&then), found(&f.finish())),
-            Default::default()
-        );
-    }
-
-    #[test]
-    fn a_wrong_early_answer_is_withdrawn() {
-        let mut f = Follower::new();
-        let got = f.update(Update::Partial(line(0, 0.0, "John three", 2)), 1.0);
-        assert_eq!(found(&got), [(0, State::Early, "John 3")]);
-        let got = f.update(
-            Update::Partial(line(0, 0.0, "John three verse ninety nine is not", 7)),
-            3.0,
-        );
-        assert_eq!(found(&got), [(0, State::Withdrawn, "John 3")]);
-    }
-
-    #[test]
-    fn a_word_that_may_grow_is_used_only_when_old_enough() {
-        let mut f = Follower::new();
-        // "sixteen" ends at 1.1.
-        let got = f.update(Update::Partial(line(0, 0.0, "John three sixteen", 2)), 1.2);
-        assert_eq!(found(&got), [(0, State::Early, "John 3")]);
-        let got = f.update(Update::Partial(line(0, 0.0, "John three sixteen", 2)), 1.5);
-        assert_eq!(found(&got), [(0, State::Early, "John 3:16")]);
-    }
-
-    #[test]
-    fn a_number_that_may_go_on_is_waited_for() {
-        let mut f = Follower::new();
-        let got = f.update(Update::Partial(line(0, 0.0, "John three", 2)), 0.8);
-        assert_eq!(found(&got), [(0, State::Early, "John 3")]);
-        // "twenty" ends at 1.1.
-        let got = f.update(Update::Partial(line(0, 0.0, "John three twenty", 3)), 1.5);
-        assert_eq!(found(&got), []);
-        assert_eq!(found(&f.quiet(1.6)), []);
-        let mut g = Follower::new();
-        g.update(Update::Partial(line(0, 0.0, "John three twenty", 3)), 1.5);
-        let got = g.update(
-            Update::Partial(line(0, 0.0, "John three twenty one", 4)),
-            2.0,
-        );
-        assert_eq!(found(&got), [(0, State::Early, "John 3:21")]);
-        // Nothing followed, so it was twenty.
-        assert_eq!(found(&f.quiet(2.1)), [(0, State::Early, "John 3:20")]);
-        assert_eq!(found(&f.quiet(2.2)), []);
-        assert_eq!(found(&f.quiet(4.0)), [(0, State::Certain, "John 3:20")]);
+    fn a_pause_is_told_once() {
+        let mut f = Follower::default();
+        assert!(!f.paused(9.0) && !f.silent());
+        // The last word ends at 1.1.
+        f.update(Update::Partial(line(0, 0.0, "read Romans eight", 3)));
+        assert!(!f.paused(2.0));
+        assert!(f.paused(4.0));
+        assert!(!f.paused(9.0));
+        f.update(Update::Final(line(1, 9.0, "Amen.", 1)));
+        assert!(!f.silent());
+        // At the end, whatever was said last is complete.
+        assert!(f.paused(f64::INFINITY));
+        f.last = Instant::now()
+            .checked_sub(Duration::from_secs(3))
+            .map(|t| (9.0, t));
+        assert!(f.silent());
+        assert!(!f.silent());
     }
 
     #[test]
@@ -902,26 +659,15 @@ mod tests {
 
     #[test]
     fn events_as_json() {
-        let mut f = Follower::new();
-        let mut got = f.update(Update::Final(line(0, 0.0, "John three sixteen.", 3)), 1.6);
-        let json = |what| {
-            serde_json::to_value(Event {
-                elapsed: 1.5,
-                heard: 1.25,
-                what,
-            })
-            .unwrap()
-        };
-        let reference = json(got.pop().unwrap());
-        assert_eq!(reference["type"], "reference");
-        assert_eq!(reference["state"], "certain");
-        assert_eq!(
-            reference["from"],
-            serde_json::json!({"chapter": 3, "verse": 16})
-        );
-        assert_eq!(reference["elapsed"], 1.5);
-        let spoken = json(got.pop().unwrap());
+        let got = Follower::default().update(Update::Final(line(0, 0.0, "John three sixteen.", 3)));
+        let spoken = serde_json::to_value(Event {
+            elapsed: 1.5,
+            heard: 1.25,
+            what: got.into_iter().next().unwrap(),
+        })
+        .unwrap();
         assert_eq!(spoken["type"], "final");
+        assert_eq!(spoken["elapsed"], 1.5);
         assert_eq!(spoken["text"], "John three sixteen.");
         assert_eq!(spoken["words"][0]["text"], "John");
     }

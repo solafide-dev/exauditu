@@ -231,6 +231,15 @@ impl BiblePlugin {
     }
 }
 
+/// Whisper writes "Proverbs..." when the speaker stops for a moment before "28:13". The
+/// dots are not the end of anything.
+fn without_dots(text: &str) -> String {
+    let words = text
+        .split(' ')
+        .map(|w| w.trim_end_matches("...").trim_end_matches('\u{2026}'));
+    words.collect::<Vec<_>>().join(" ")
+}
+
 fn kind(k: Kind) -> &'static str {
     match k {
         Kind::Explicit => "explicit",
@@ -365,11 +374,13 @@ impl Plugin for BiblePlugin {
     }
 
     fn on_text(&mut self, piece: &Piece) -> Vec<Detection> {
+        let text = without_dots(&piece.text);
+        let long = text.len();
         let found = self.session.push(&TimedSegment {
             start: piece.start,
-            text: piece.text.clone(),
+            text,
         });
-        let at = self.session.text().len() - piece.text.len();
+        let at = self.session.text().len() - long;
         self.pieces.push((at, piece.start, piece.end));
         self.detections(found)
     }
@@ -409,6 +420,22 @@ mod tests {
 
     fn json(f: &Fields) -> serde_json::Value {
         serde_json::to_value(f).unwrap()
+    }
+
+    #[test]
+    fn a_pause_written_as_dots() {
+        let d = hear(
+            &mut BiblePlugin::default(),
+            &["So Proverbs...", "2813 says"],
+        );
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].summary, "Proverbs 28:13");
+        assert_eq!((d[0].start, d[0].end), (0.0, 13.0));
+        let d = hear(
+            &mut BiblePlugin::default(),
+            &["a distant mark...", "One arrow flew."],
+        );
+        assert_eq!(d, []);
     }
 
     #[test]

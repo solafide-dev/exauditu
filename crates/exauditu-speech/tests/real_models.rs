@@ -3,11 +3,12 @@
 //!
 //!     EXAUDITU_TEST_AUDIO=sermon.wav cargo test -p exauditu-speech --release -- --ignored
 
+use exauditu_core::{Hub, HubSettings, Piece};
 use exauditu_speech::audio::{Channel, Source};
-use exauditu_speech::live::{self, Plan, State, What};
+use exauditu_speech::live::{self, Plan, What};
 use exauditu_speech::{choose, EngineKind};
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 fn listen(engine: EngineKind, path: &str) -> Vec<What> {
     let plan = Plan {
@@ -51,10 +52,27 @@ fn real_engines_hear_words_and_references() {
             .collect();
         assert!(words.len() > 10, "{engine} heard {} words", words.len());
         assert!(words.windows(2).all(|w| w[0].start <= w[1].start));
+
+        let found = Arc::new(Mutex::new(Vec::new()));
+        let to = found.clone();
+        let hub = Hub::new(HubSettings::default(), move |e| {
+            to.lock().unwrap().push(e.to_json())
+        });
+        for e in events {
+            match e {
+                What::Settled(p) => hub.on_text(&Piece {
+                    text: p.text,
+                    start: p.start,
+                    end: p.end,
+                }),
+                What::Pause => hub.flush(),
+                _ => (),
+            }
+        }
+        hub.end_session();
+        let found = found.lock().unwrap();
         assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, What::Reference(r) if r.state == State::Certain)),
+            found.iter().any(|e| e.contains("\"kind\":\"explicit\"")),
             "{engine} found no reference"
         );
     }

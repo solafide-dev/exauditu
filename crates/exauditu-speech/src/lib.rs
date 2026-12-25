@@ -1,4 +1,5 @@
-//! ExAuditu: live speech to text on this computer, and the Bible references in it.
+//! ExAuditu's ears: live speech to text on this computer. What is noticed in the text, and
+//! what is done about it, is `exauditu-core`'s.
 //!
 //! - [`engine`]: the one interface every speech engine sits behind. Audio goes in, words
 //!   with times come out, and each word is marked as settled or not.

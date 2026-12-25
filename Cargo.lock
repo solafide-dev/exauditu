@@ -1302,6 +1302,7 @@ dependencies = [
  "anyhow",
  "clap",
  "ctrlc",
+ "exauditu-core",
  "exauditu-speech",
  "serde_json",
 ]
@@ -1311,6 +1312,7 @@ name = "exauditu-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "exauditu-core",
  "exauditu-speech",
  "serde",
  "serde_json",
@@ -1319,8 +1321,6 @@ dependencies = [
  "tauri-plugin-autostart",
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
- "toml",
- "toml_edit",
  "windows-sys 0.59.0",
 ]
 
@@ -1401,7 +1401,7 @@ dependencies = [
  "anyhow",
  "cpal",
  "dirs 7.0.0",
- "exauditu-scripture",
+ "exauditu-core",
  "serde",
  "serde_json",
  "sha2",

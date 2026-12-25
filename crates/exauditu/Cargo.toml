@@ -1,6 +1,6 @@
 [package]
 name = "exauditu"
-description = "ExAuditu: listens to live audio, writes down what is said, and finds Bible references in it"
+description = "ExAuditu: listens to live audio, writes down what is said, and acts on what it notices"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,6 +11,7 @@ repository.workspace = true
 whisper = ["exauditu-speech/whisper"]
 
 [dependencies]
+exauditu-core = { path = "../exauditu-core" }
 exauditu-speech = { path = "../exauditu-speech" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

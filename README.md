@@ -225,6 +225,8 @@ exauditu listen --engine whisper
 
 It also needs [CMake](https://cmake.org) and [LLVM](https://llvm.org) (for libclang), and, on Windows and Linux, the [Vulkan SDK](https://vulkan.lunarg.com). On Ubuntu: `sudo apt install cmake libclang-dev libvulkan-dev glslc spirv-headers`.
 
+On Windows, have it built in a short folder, because the build makes very long paths that some of its tools cannot open. In PowerShell, before the first command above: `$env:CARGO_TARGET_DIR = "C:/t"`.
+
 On Windows and Linux it uses Vulkan rather than NVIDIA's CUDA. Vulkan is part of every graphics driver, so there is nothing more to install, and it runs on AMD and Intel cards and on NVIDIA cards as old as the GTX 900 series, which new versions of CUDA have dropped. On a Mac it uses Metal.
 
 ### Tests

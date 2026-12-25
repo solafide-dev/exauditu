@@ -89,6 +89,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      # whisper.cpp builds a small program of its own very deep in the build folder, and some of
+      # the tools on Windows stop at paths of 260 characters. So the build folder is a short one.
+      - name: Build in a short folder
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "CARGO_TARGET_DIR=D:/t" >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
@@ -113,7 +119,7 @@ jobs:
         shell: bash
         run: |
           mkdir exauditu
-          cp -r target/release/exauditu.exe LICENSE NOTICE licenses exauditu/
+          cp -r "$CARGO_TARGET_DIR/release/exauditu.exe" LICENSE NOTICE licenses exauditu/
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:

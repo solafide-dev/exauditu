@@ -1,4 +1,4 @@
-// node --test crates/exauditu-app/ui-tests/
+// node --test crates/exauditu-app/ui-tests/words.test.js
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mark, headerLines, typed } from "../ui/words.js";

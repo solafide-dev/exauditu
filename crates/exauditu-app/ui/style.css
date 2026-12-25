@@ -114,6 +114,7 @@ select.in.short, .in.num { width: auto; flex: none; }
 .progress i { display: block; height: 100%; background: var(--fg); }
 .check { display: flex; gap: 8px; align-items: baseline; }
 .check input { accent-color: var(--ok); margin: 0; position: relative; top: 1px; }
+.check input[type=checkbox]:not(:checked) { appearance: none; flex: none; width: 13px; height: 13px; border: 1px solid var(--muted-fg); border-radius: 2px; background: var(--bg); }
 .check input[type=radio] { appearance: none; flex: none; width: 13px; height: 13px; border: 1px solid var(--muted-fg); border-radius: 50%; background: var(--bg); }
 .check input[type=radio]:checked { border: 4px solid var(--ok); }
 .check input[type=radio]:disabled { opacity: .4; }

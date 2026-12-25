@@ -16,6 +16,7 @@
 
 use crate::books::book_name;
 use crate::detect::*;
+use crate::early::outlook;
 use crate::text::BibleText;
 use crate::versification::Versification;
 use std::collections::VecDeque;
@@ -233,16 +234,19 @@ impl Session {
     }
 
     /// What the words held so far would give if nothing more were said, without settling
-    /// anything: "John three" is John 3 until "sixteen" follows. `tail` is words not yet
-    /// pushed, for example the ones a speech engine may still change.
+    /// anything: "John three" is John 3 until "sixteen" follows. `growing` is the next word as
+    /// far as it has been heard, which a speech engine may still add to.
     ///
-    /// Live use: show these at once, and replace them with what [`Session::push`] or
-    /// [`Session::flush`] returns for the same place ([`Reference::start`]).
-    pub fn preview(&mut self, tail: Option<&TimedSegment>) -> Vec<Reference> {
+    /// Each comes with its confidence lowered to how likely it is to stand as it is, which
+    /// depends on what has been heard after it; [`Reference::note`] names what that was. For
+    /// live use: act on these at once, and replace them with what [`Session::push`] or
+    /// [`Session::flush`] returns for the same place in the text.
+    pub fn preview(&mut self, growing: Option<&TimedSegment>) -> Vec<Reference> {
         let (toks, text) = (self.toks.len(), self.text.len());
-        if let Some(tail) = tail {
-            self.add(&tail.text, Some(tail.start));
+        if let Some(word) = growing {
+            self.add(&word.text, Some(word.start));
         }
+        let grows = self.toks.len() > toks;
         let mut out = Vec::new();
         let all = std::mem::take(&mut self.toks);
         let view = Toks::new(&all);
@@ -254,7 +258,10 @@ impl Session {
                 None => self.continuation(&view, i).map(|(r, next, _)| (r, next)),
             };
             i = match (found, book) {
-                (Some((r, next)), _) => {
+                (Some((mut r, next)), _) => {
+                    let outlook = outlook(&r, &all, next, grows);
+                    r.confidence *= outlook.stands();
+                    r.note = outlook.name().into();
                     out.push(r);
                     next
                 }
@@ -267,6 +274,12 @@ impl Session {
         self.times.truncate(toks);
         self.text.truncate(text);
         out
+    }
+
+    /// The place in the text up to which everything is settled. What [`Session::preview`]
+    /// gave before it is either among the references returned, or was none after all.
+    pub fn settled_to(&self) -> usize {
+        self.toks.get(self.at).map_or(self.text.len(), |t| t.start)
     }
 
     /// Everything pushed so far, each piece on its own line. [`Reference::start`] and

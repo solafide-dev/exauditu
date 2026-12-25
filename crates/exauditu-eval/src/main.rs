@@ -1,5 +1,7 @@
 //! exauditu-eval: run the Bible reference detector over transcripts.
 
+mod early;
+
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use exauditu_scripture::{BibleText, Detector, Kind, Options, Reference, TimedSegment};
@@ -55,6 +57,12 @@ enum Cmd {
         /// Random seed for the samples.
         #[arg(long, default_value_t = 20261220)]
         seed: u64,
+    },
+    /// Count how often an early reading ("John three") was what was settled on. The chances
+    /// in crates/exauditu-scripture/src/early.rs come from this.
+    Early {
+        /// What "exauditu listen --json" wrote, one file for each recording.
+        files: Vec<PathBuf>,
     },
     /// Score hand labels: precision from a labeled detection sample, recall from labeled windows.
     Score {
@@ -212,6 +220,7 @@ fn main() -> Result<()> {
             windows,
             seed,
         } => run(inputs, out, no_bible, window_secs, sample, windows, seed)?,
+        Cmd::Early { files } => early::run(&files)?,
         Cmd::Score { dir } => score(&dir)?,
     }
     Ok(())

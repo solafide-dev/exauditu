@@ -31,6 +31,7 @@
 
 mod books;
 mod detect;
+mod early;
 mod session;
 mod text;
 pub mod versification;

@@ -15,6 +15,53 @@ pub fn pages() -> Vec<(&'static str, String)> {
     ]
 }
 
+/// Fill the tables of a guide in `docs/`. Each stands between `<!-- table: NAME -->` and
+/// `<!-- end of table -->`, and what was there before is replaced.
+pub fn fill_tables(guide: &str) -> Result<String, String> {
+    const OPEN: &str = "<!-- table: ";
+    const CLOSE: &str = "<!-- end of table -->";
+    let plugins: Vec<PluginInfo> = built_in().iter().map(|p| with_common(p.info())).collect();
+    let mut out = String::new();
+    let mut rest = guide;
+    while let Some((before, after)) = rest.split_once(OPEN) {
+        let (name, after) = after.split_once(" -->").ok_or("a table has no name")?;
+        let (_, after) = after
+            .split_once(CLOSE)
+            .ok_or_else(|| format!("the table {name} has no end"))?;
+        let _ = write!(
+            out,
+            "{before}{OPEN}{name} -->\n\n{}{CLOSE}",
+            table(name, &plugins)?
+        );
+        rest = after;
+    }
+    Ok(out + rest)
+}
+
+fn table(name: &str, plugins: &[PluginInfo]) -> Result<String, String> {
+    let mut out = String::new();
+    match name {
+        "every detail" => fields(&mut out, &common_fields()),
+        "every setting" => {
+            out = every_setting(plugins).replace("(plugins.md)", "(reference/plugins.md)")
+        }
+        "actions" => rows(&mut out, ALL_ACTIONS),
+        "webhook" => rows(&mut out, WEBHOOK),
+        "api" => rows(&mut out, API),
+        "command" => rows(&mut out, COMMAND),
+        _ => {
+            let (plugin, what) = name.split_once(' ').unwrap_or((name, ""));
+            let p = plugins.iter().find(|p| p.name == plugin);
+            match (p, what) {
+                (Some(p), "details") => fields(&mut out, &p.fields),
+                (Some(p), "settings") => plugin_settings(&mut out, p),
+                _ => return Err(format!("there is no table called \"{name}\"")),
+            }
+        }
+    }
+    Ok(out)
+}
+
 const NOTE: &str =
     "<!-- Written by `cargo run -p exauditu-core --example write-reference`. Do not edit. -->\n";
 
@@ -99,6 +146,18 @@ fn setting_rows(out: &mut String, settings: &[&SettingInfo]) {
 /// The keys of an action and of `[log]`: name, what it does, its usual value.
 type Row = (&'static str, &'static str, &'static str);
 
+/// Read by `exauditu-speech`, in its `settings.rs`.
+const AUDIO: &[Row] = &[
+    ("source", "What to listen to. `\"input\"`: a sound input of the computer. `\"file\"`: a recording. `\"stream\"`: an internet address.", "`\"input\"`"),
+    ("input", "For `\"input\"`: the name of the sound input, or part of it", "the computer's usual input"),
+    ("file", "For `\"file\"`: the recording, with its whole path", "it must be given for `\"file\"`"),
+    ("stream", "For `\"stream\"`: the address, beginning with `http`, `rtmp`, `rtsp` or `srt`", "it must be given for `\"stream\"`"),
+    ("channel", "Listen to one channel only, counted from 1, when a sound desk sends each microphone on its own", "all are mixed together"),
+];
+const SPEECH: &[Row] = &[
+    ("engine", "What turns speech into text. `\"auto\"`: ExAuditu tries the computer and picks. `\"nemotron\"`: quick and accurate, for a fairly strong computer. `\"zipformer\"`: lighter, for an older one. `\"whisper\"`: the most accurate, on a graphics card, but later with each phrase.", "`\"auto\"`"),
+    ("threads", "How many processor threads the engine may use", "about half the computer's cores"),
+];
 const ALL_ACTIONS: &[Row] = &[
     ("name", "Your name for it. No two actions of a plugin may have the same.", ""),
     ("type", "`\"webhook\"`, `\"api\"` or `\"command\"`", "`\"webhook\"`"),
@@ -157,33 +216,47 @@ fn rows(out: &mut String, rows: &[Row]) {
 
 fn settings_page(plugins: &[PluginInfo]) -> String {
     let mut out = format!(
-        "# Settings of plugins, actions and logs\n\n{NOTE}\nThese are the sections of the settings file for what ExAuditu notices, what it does about it, and what it keeps. The window writes the same file, and leaves your comments as they are.\n\n"
+        "# Every setting\n\n{NOTE}\nThese are the sections of the settings file. The window writes the same file, and leaves your comments as they are. [The settings file](../settings-file.md) says where it is and how to write in it.\n\n"
     );
+    out.push_str(&every_setting(plugins));
+    out.push_str(EXAMPLE);
+    out
+}
+
+fn plugin_settings(out: &mut String, p: &PluginInfo) {
+    let on = SettingInfo {
+        name: "enabled".into(),
+        title: "On".into(),
+        description: "Whether the plugin listens.".into(),
+        kind: SettingKind::Switch,
+        default: true.into(),
+        example: false.into(),
+    };
+    let is_list = |s: &&SettingInfo| matches!(s.kind, SettingKind::List { .. });
+    let mut plain = vec![&on];
+    plain.extend(p.settings.iter().filter(|s| !is_list(s)));
+    setting_rows(out, &plain);
+    for s in p.settings.iter().filter(is_list) {
+        let SettingKind::List { of } = &s.kind else {
+            continue;
+        };
+        let _ = writeln!(
+            out,
+            "### {}: `[[plugins.{}.{}]]`\n\n{} One section for each.\n",
+            s.title, p.name, s.name, s.description
+        );
+        setting_rows(out, &of.iter().collect::<Vec<_>>());
+    }
+}
+
+fn every_setting(plugins: &[PluginInfo]) -> String {
+    let mut out = String::from("## Sound: `[audio]`\n\n");
+    rows(&mut out, AUDIO);
+    out.push_str("## Speech: `[speech]`\n\n");
+    rows(&mut out, SPEECH);
     for p in plugins {
         let _ = writeln!(out, "## The {} plugin: `[plugins.{}]`\n", p.title, p.name);
-        let on = SettingInfo {
-            name: "enabled".into(),
-            title: "On".into(),
-            description: "Whether the plugin listens.".into(),
-            kind: SettingKind::Switch,
-            default: true.into(),
-            example: false.into(),
-        };
-        let is_list = |s: &&SettingInfo| matches!(s.kind, SettingKind::List { .. });
-        let mut plain = vec![&on];
-        plain.extend(p.settings.iter().filter(|s| !is_list(s)));
-        setting_rows(&mut out, &plain);
-        for s in p.settings.iter().filter(is_list) {
-            let SettingKind::List { of } = &s.kind else {
-                continue;
-            };
-            let _ = writeln!(
-                out,
-                "### {}: `[[plugins.{}.{}]]`\n\n{} One section for each.\n",
-                s.title, p.name, s.name, s.description
-            );
-            setting_rows(&mut out, &of.iter().collect::<Vec<_>>());
-        }
+        plugin_settings(&mut out, p);
     }
     out.push_str("## Actions: `[[plugins.<plugin>.actions]]`\n\nOne section for each action, named after its plugin: `[[plugins.bible.actions]]`. With no action, what a plugin notices is only logged. The details each plugin gives are in [Plugins and their details](plugins.md).\n\n");
     rows(&mut out, ALL_ACTIONS);
@@ -195,7 +268,6 @@ fn settings_page(plugins: &[PluginInfo]) -> String {
     rows(&mut out, COMMAND);
     out.push_str("## Logs: `[log]`\n\n");
     rows(&mut out, LOG);
-    out.push_str(EXAMPLE);
     out
 }
 
@@ -203,6 +275,13 @@ fn settings_page(plugins: &[PluginInfo]) -> String {
 const EXAMPLE: &str = r#"## An example
 
 ```toml
+[audio]
+source = "input"
+input = "Line In (USB Audio)"
+
+[speech]
+engine = "auto"
+
 [plugins.bible]
 enabled = true
 continuations = true
@@ -239,6 +318,27 @@ mod tests {
     use super::*;
     use crate::{Action, ActionKind, LogSettings};
     use serde_json::Value as J;
+
+    #[test]
+    fn the_tables_in_the_guides_are_current() {
+        let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs");
+        let mut tables = 0;
+        for file in std::fs::read_dir(docs).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|e| e == "md") {
+                let text = std::fs::read_to_string(&path)
+                    .unwrap()
+                    .replace("\r\n", "\n");
+                tables += text.matches("<!-- table: ").count();
+                assert!(
+                    fill_tables(&text).unwrap() == text,
+                    "a table in {} is stale: run `cargo run -p exauditu-core --example write-reference`",
+                    path.display()
+                );
+            }
+        }
+        assert!(tables > 0);
+    }
 
     #[test]
     fn the_checked_in_pages_are_current() {

@@ -278,4 +278,8 @@ A transcript is plain text (a line may start with a time, `[0:12:04]`), the line
 pub fn reference::pages() -> Vec<(&'static str, String)>;   // file name in docs/reference/, Markdown
 ```
 
-`cargo run -p exauditu-core --example write-reference` writes them; a test fails when they are stale.
+```rust
+pub fn reference::fill_tables(guide: &str) -> Result<String, String>;   // the tables inside a guide in docs/
+```
+
+`cargo run -p exauditu-core --example write-reference` writes both; a test fails when they are stale.

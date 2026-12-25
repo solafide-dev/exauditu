@@ -19,7 +19,7 @@ Hears Bible references, such as "John three sixteen", and works out which passag
 | `{{end_chapter}}` | number | The last chapter. The same as `chapter` unless the passage runs on into another. | `3` |
 | `{{end_verse}}` | number | The last verse. The same as `verse` when there is only one. | `18` |
 | `{{kind}}` | text | `explicit` when the book was named, `continuation` for a later "verse 17" or "chapter 4" | `explicit` |
-| `{{text}}` | text | The words of the passage, in the Bible in use. Empty when the passage has more than 200 verses, or is not in that Bible. | `For God so loved the world that He gave His one and only Son, that everyone who believes in Him shall not perish but have eternal life. For God did not send His Son into the world to condemn the world, but to save the world through Him. Whoever believes in Him is not condemned, but whoever does not believe has already been condemned, because he has not believed in the name of God’s one and only Son.` |
+| `{{text}}` | text | The words of the passage, in the Bible in use. Empty when the passage has more than 200 verses, or is not in that Bible. | `For God so loved the world that He gave His one an...` |
 | `{{heard}}` | text | The words that were spoken | `John three, sixteen to eighteen` |
 | `{{confidence}}` | number | How sure the plugin is, from 0 to 1 | `0.97` |
 | `{{plugin}}` | text | The name of the plugin | `bible` |

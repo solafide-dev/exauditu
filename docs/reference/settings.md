@@ -1,8 +1,25 @@
-# Settings of plugins, actions and logs
+# Every setting
 
 <!-- Written by `cargo run -p exauditu-core --example write-reference`. Do not edit. -->
 
-These are the sections of the settings file for what ExAuditu notices, what it does about it, and what it keeps. The window writes the same file, and leaves your comments as they are.
+These are the sections of the settings file. The window writes the same file, and leaves your comments as they are. [The settings file](../settings-file.md) says where it is and how to write in it.
+
+## Sound: `[audio]`
+
+| Setting | What it does | If left out |
+| --- | --- | --- |
+| `source` | What to listen to. `"input"`: a sound input of the computer. `"file"`: a recording. `"stream"`: an internet address. | `"input"` |
+| `input` | For `"input"`: the name of the sound input, or part of it | the computer's usual input |
+| `file` | For `"file"`: the recording, with its whole path | it must be given for `"file"` |
+| `stream` | For `"stream"`: the address, beginning with `http`, `rtmp`, `rtsp` or `srt` | it must be given for `"stream"` |
+| `channel` | Listen to one channel only, counted from 1, when a sound desk sends each microphone on its own | all are mixed together |
+
+## Speech: `[speech]`
+
+| Setting | What it does | If left out |
+| --- | --- | --- |
+| `engine` | What turns speech into text. `"auto"`: ExAuditu tries the computer and picks. `"nemotron"`: quick and accurate, for a fairly strong computer. `"zipformer"`: lighter, for an older one. `"whisper"`: the most accurate, on a graphics card, but later with each phrase. | `"auto"` |
+| `threads` | How many processor threads the engine may use | about half the computer's cores |
 
 ## The Bible plugin: `[plugins.bible]`
 
@@ -83,6 +100,13 @@ The program is started directly, never through a shell, so nothing that is spoke
 ## An example
 
 ```toml
+[audio]
+source = "input"
+input = "Line In (USB Audio)"
+
+[speech]
+engine = "auto"
+
 [plugins.bible]
 enabled = true
 continuations = true

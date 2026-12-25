@@ -637,6 +637,7 @@ dependencies = [
  "exauditu-plugin-phrases",
  "indexmap",
  "libc",
+ "scriptorium",
  "serde",
  "serde_json",
  "tempfile",

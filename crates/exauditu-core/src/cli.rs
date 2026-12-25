@@ -235,6 +235,11 @@ impl std::fmt::Display for Reading {
 /// A field's value as a table shows it.
 pub(crate) fn shown(v: &Value) -> String {
     match v {
+        // A long passage is cut short.
+        Value::Text(t) if t.chars().count() > 60 => {
+            let start: String = t.chars().take(50).collect();
+            format!("`{}...`", start.trim_end())
+        }
         Value::Text(t) => format!("`{t}`"),
         v => format!("`{v}`"),
     }

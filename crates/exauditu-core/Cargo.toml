@@ -22,4 +22,5 @@ ureq = "3.6"
 libc = "0.2"
 
 [dev-dependencies]
+scriptorium = { workspace = true, features = ["bsb"] }
 tempfile = "3"

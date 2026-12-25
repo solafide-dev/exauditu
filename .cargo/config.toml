@@ -3,6 +3,11 @@
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static"]
 
+# The same for the examples in the documentation, which are built and run as tests. This setting
+# is only read under the full name of a system.
+[target.x86_64-pc-windows-msvc]
+rustdocflags = ["-C", "target-feature=+crt-static"]
+
 # On Linux the speech library, sherpa-onnx, is built with the older layout of C++ strings.
 # whisper.cpp must be built the same way: with both in one program, code they share is
 # mixed up and the program stops at once. Other systems pay no attention to this.

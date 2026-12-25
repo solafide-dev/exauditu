@@ -187,6 +187,7 @@ let plan = live::Plan {
 };
 live::listen(plan, Source::Device(None), Channel::Mix, stop, &mut |event| match event.what {
     What::Settled(p) => hub.on_text(&Piece { text: p.text, start: p.start, end: p.end }),
+    What::Next(begun) => hub.on_next(&begun),
     What::Pause => hub.flush(),
     _ => {}
 })?;

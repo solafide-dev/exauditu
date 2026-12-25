@@ -180,19 +180,36 @@ impl Session {
     /// Add a piece of the transcript with its start time.
     pub fn push(&mut self, segment: &TimedSegment) -> Vec<Reference> {
         self.add(&segment.text, Some(segment.start));
-        self.settle(false)
+        self.settle(false, self.toks.len())
     }
 
     /// Add a piece of text without a time. Use times or not throughout a session.
     pub fn push_text(&mut self, text: &str) -> Vec<Reference> {
         self.add(text, None);
-        self.settle(false)
+        self.settle(false, self.toks.len())
     }
 
     /// Settle anything held at the end of the text so far: call it at a long pause,
     /// and when the sermon is over. The session can go on afterwards.
     pub fn flush(&mut self) -> Vec<Reference> {
-        self.settle(true)
+        self.settle(true, self.toks.len())
+    }
+
+    /// The next word has begun, but a speech engine may still add to it. Returns what that
+    /// already makes certain: after "John three sixteen", "say" is enough, whether it
+    /// becomes "says" or not. Push the word when it is whole, as always. The answers are the
+    /// same as without this, only sooner.
+    pub fn next_begins(&mut self, begun: &str) -> Vec<Reference> {
+        if !never_known(begun) {
+            return Vec::new();
+        }
+        let (toks, text) = (self.toks.len(), self.text.len());
+        self.add(begun, None);
+        let out = self.settle(false, toks);
+        self.toks.truncate(toks);
+        self.times.truncate(toks);
+        self.text.truncate(text);
+        out
     }
 
     /// What the words held so far would give if nothing more were said, without settling
@@ -259,11 +276,12 @@ impl Session {
         }
     }
 
-    fn settle(&mut self, all: bool) -> Vec<Reference> {
+    /// Settle the tokens before `end`. Those from there on are only looked at.
+    fn settle(&mut self, all: bool, end: usize) -> Vec<Reference> {
         let mut out = Vec::new();
         let toks = std::mem::take(&mut self.toks);
         let view = Toks::new(&toks);
-        while self.at < toks.len() {
+        while self.at < end {
             let i = self.at;
             view.reset();
             let book = match_book(&view, i);

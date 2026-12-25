@@ -65,6 +65,7 @@ fn real_engines_hear_words_and_references() {
                     start: p.start,
                     end: p.end,
                 }),
+                What::Next(begun) => hub.on_next(&begun),
                 What::Pause => hub.flush(),
                 _ => (),
             }

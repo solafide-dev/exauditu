@@ -385,6 +385,11 @@ impl Plugin for BiblePlugin {
         self.detections(found)
     }
 
+    fn on_next(&mut self, begun: &str) -> Vec<Detection> {
+        let found = self.session.next_begins(begun);
+        self.detections(found)
+    }
+
     fn flush(&mut self) -> Vec<Detection> {
         let found = self.session.flush();
         self.detections(found)
@@ -436,6 +441,25 @@ mod tests {
             &["a distant mark...", "One arrow flew."],
         );
         assert_eq!(d, []);
+    }
+
+    #[test]
+    fn a_word_that_cannot_go_on_is_enough() {
+        let mut p = BiblePlugin::default();
+        let piece = |text: &str, start| Piece {
+            text: text.into(),
+            start,
+            end: start + 1.0,
+        };
+        assert_eq!(p.on_text(&piece("Turn to John three sixteen", 0.0)), []);
+        assert_eq!(p.on_next("th"), []);
+        let d = p.on_next("Dav");
+        assert_eq!((d.len(), d[0].summary.as_str()), (1, "John 3:16"));
+        assert_eq!((d[0].start, d[0].end), (0.0, 1.0));
+        // Once only.
+        assert_eq!(p.on_next("David"), []);
+        assert_eq!(p.on_text(&piece("David says", 2.0)), []);
+        assert_eq!(p.flush(), []);
     }
 
     #[test]

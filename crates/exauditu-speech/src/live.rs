@@ -37,6 +37,9 @@ pub enum What {
     /// Words that will not change, each given once and in order. For whatever acts on what
     /// is said; to show it, [`What::Partial`] and [`What::Final`] are enough.
     Settled(Piece),
+    /// The word being spoken now, as far as it has been heard. It may still grow, "six" into
+    /// "sixteen", and is given in [`What::Settled`] when it is whole.
+    Next(String),
     /// The speaker has paused, so what was said last is complete. Given once for each pause.
     Pause,
     Notice(Notice),
@@ -383,6 +386,8 @@ struct Follower {
     /// When the last word given ended, and when it was given, until the pause after it has
     /// been told.
     last: Option<(f64, Instant)>,
+    /// The word being spoken, which has not been given. It is no pause while there is one.
+    open: Option<String>,
 }
 
 impl Follower {
@@ -407,6 +412,7 @@ impl Follower {
             end: last.end,
         });
         self.given = self.given.max(settled);
+        let open = phrase.words.get(settled).map(|w| w.text.clone());
         let spoken = spoken(phrase, settled);
         let mut out = vec![if over {
             What::Final(spoken)
@@ -417,18 +423,25 @@ impl Follower {
             self.last = Some((piece.end, Instant::now()));
             out.push(What::Settled(piece));
         }
+        if open != self.open {
+            out.extend(open.clone().map(What::Next));
+            self.open = open;
+        }
         out
     }
 
     /// Whether a pause has just come to be, now that this much sound has been heard.
     fn paused(&mut self, heard: f64) -> bool {
-        self.last
-            .take_if(|(end, _)| heard - *end >= PAUSE)
-            .is_some()
+        self.open.is_none()
+            && self
+                .last
+                .take_if(|(end, _)| heard - *end >= PAUSE)
+                .is_some()
     }
 
     /// The same by the clock, when no sound comes in.
     fn silent(&mut self) -> bool {
+        // The engine cannot finish a word without more sound, so an open one is no matter.
         self.last
             .take_if(|(_, given)| given.elapsed().as_secs_f64() >= PAUSE)
             .is_some()
@@ -479,7 +492,7 @@ mod tests {
     fn each_word_is_given_once_and_only_when_settled() {
         let mut f = Follower::default();
         let got = f.update(Update::Partial(line(0, 0.0, "turn to", 0)));
-        assert!(matches!(&got[..], [What::Partial(_)]));
+        assert!(matches!(&got[..], [What::Partial(_), What::Next(w)] if w == "turn"));
         let got = f.update(Update::Partial(line(0, 0.0, "turn to John three", 2)));
         assert_eq!(settled(&got), Some(("turn to", 0.0, 0.7)));
         let got = f.update(Update::Partial(line(0, 0.0, "turn to John three", 2)));
@@ -491,6 +504,27 @@ mod tests {
         // The next phrase begins again, and a final may come with no partial before it.
         let got = f.update(Update::Final(line(1, 3.0, "Verse 16.", 0)));
         assert_eq!(settled(&got).unwrap().0, "Verse 16.");
+    }
+
+    #[test]
+    fn a_word_being_spoken_is_no_pause() {
+        let mut f = Follower::default();
+        // "three" ends at 0.7. "Sixteen" comes two and a half seconds later.
+        f.update(Update::Partial(line(0, 0.0, "John three", 2)));
+        assert!(!f.paused(3.1));
+        let mut p = line(0, 0.0, "John three six", 2);
+        p.words[2] = word("six", 3.0);
+        let got = f.update(Update::Partial(p.clone()));
+        assert!(matches!(&got[..], [What::Partial(_), What::Next(w)] if w == "six"));
+        assert!(!f.paused(3.4));
+        // The same again says nothing new.
+        assert_eq!(f.update(Update::Partial(p.clone())).len(), 1);
+        p.words[2].text = "sixteen".into();
+        p.settled = 3;
+        let got = f.update(Update::Partial(p));
+        assert_eq!(settled(&got).unwrap().0, "sixteen");
+        assert!(!f.paused(5.0));
+        assert!(f.paused(5.8));
     }
 
     #[test]

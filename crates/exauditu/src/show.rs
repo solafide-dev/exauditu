@@ -79,7 +79,7 @@ impl<W: Write> Show<W> {
         // For a meter that moves, and for the plugins. Neither is for a reader.
         if matches!(
             event.what,
-            What::Level { .. } | What::Settled(_) | What::Pause
+            What::Level { .. } | What::Settled(_) | What::Next(_) | What::Pause
         ) {
             return Ok(());
         }
@@ -104,7 +104,7 @@ impl<W: Write> Show<W> {
                 self.end_line()?;
                 writeln!(self.out, "    ** {}", n.text)?;
             }
-            What::Level { .. } | What::Settled(_) | What::Pause => (),
+            What::Level { .. } | What::Settled(_) | What::Next(_) | What::Pause => (),
             What::Stopped => {
                 self.end_line()?;
                 writeln!(self.out, "Stopped.")?;

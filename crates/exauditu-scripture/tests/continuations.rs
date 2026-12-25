@@ -470,3 +470,81 @@ fn a_preview_shows_a_reference_early_and_settles_nothing() {
     let found = session.push(&piece(1.2, "says"));
     assert_eq!(names(found), [("John 3:16".to_string(), 0)]);
 }
+
+/// What is found as speech arrives: a word at a time, and with `peek` each word first as it
+/// grows, a letter at a time. With each reference, the word being heard when it came.
+fn as_spoken(text: &str, peek: bool) -> Vec<(String, String)> {
+    let mut s = Detector::default().session();
+    let mut out = Vec::new();
+    let mut take = |found: Vec<Reference>, at: &str| {
+        out.extend(found.into_iter().map(|r| (r.reference, at.to_string())));
+    };
+    for word in text.split(' ') {
+        if peek {
+            for (i, c) in word.char_indices() {
+                take(s.next_begins(&word[..i + c.len_utf8()]), word);
+            }
+        }
+        take(s.push_text(word), word);
+    }
+    take(s.flush(), "");
+    out
+}
+
+#[test]
+fn a_word_that_has_begun_settles_the_reference_before_it() {
+    let one = |text| {
+        let got = as_spoken(text, true);
+        assert_eq!(got.len(), 1, "{text}: {got:?}");
+        got.into_iter().next().unwrap()
+    };
+    let at = |a: &str, b: &str| (a.to_string(), b.to_string());
+    // The next word is enough.
+    assert_eq!(one("John three sixteen says that"), at("John 3:16", "says"));
+    let mut s = Detector::default().session();
+    s.push_text("John three sixteen");
+    assert_eq!(s.next_begins("sa").len(), 0); // It may be Samuel.
+    assert_eq!(s.next_begins("say")[0].reference, "John 3:16");
+    // But not while more may follow, and never the short form.
+    assert_eq!(
+        one("John three sixteen through eighteen David said"),
+        at("John 3:16-18", "David")
+    );
+    assert_eq!(
+        one("First Samuel twenty eight David said"),
+        at("1 Samuel 28", "David")
+    );
+    assert_eq!(
+        one("Psalm one nineteen verse one oh five David said"),
+        at("Psalm 119:105", "David")
+    );
+    assert_eq!(one("John three. Sixteen people came").0, "John 3");
+    assert_eq!(one("John three sixteen").1, "");
+}
+
+/// Hearing a word before it is whole never changes what is found, only when.
+#[test]
+fn the_same_is_found_however_words_arrive() {
+    let only = |v: Vec<(String, String)>| v.into_iter().map(|r| r.0).collect::<Vec<_>>();
+    for text in [
+        "John three sixteen through eighteen says",
+        "First Samuel twenty eight. David went out.",
+        "Psalm one nineteen verse one oh five it says",
+        "John three. Sixteen people came to him.",
+        "John three verse sixteen and verse eighteen say so",
+        "Romans 8 , verse 28 to the end of the chapter . Look at the next verse . Then verse 31 .",
+        "Look at verse 20 in Jude and then verse four back in First John chapter two",
+        "Ephesians two eight nine and ten Paul writes chapter four next",
+        "Second Timothy three sixteen Second Peter one twenty one the prophets",
+        "Mark eleven one hundred people came . Now verse eleven . Verse twenty four",
+        "Psalm one hundred eighteen verse twenty five it is a prayer",
+        "Genesis one one to two three God rested",
+        "in chapter thirty seven Ezekiel saw bones in verse seven they came together",
+    ] {
+        assert_eq!(
+            only(as_spoken(text, true)),
+            only(as_spoken(text, false)),
+            "{text}"
+        );
+    }
+}

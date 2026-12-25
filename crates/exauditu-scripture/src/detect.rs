@@ -173,6 +173,40 @@ impl Detector {
     }
 }
 
+/// Every word that a rule here or in `session.rs` looks for, besides the names of books. A
+/// test holds this to the rules themselves.
+#[rustfmt::skip]
+const KNOWN_WORDS: &[&str] = &[
+    "abbreviation", "acts", "and", "at", "back", "begin", "beginning", "book", "ch", "chap",
+    "chapter", "chapters", "children", "chr", "chron", "chronicles", "clamped", "cor",
+    "corinthians", "days", "different", "eight", "eighteen", "eighteenth", "eighth",
+    "eightieth", "eighty", "eleven", "eleventh", "end", "epistle", "fifteen", "fifteenth",
+    "fifth", "fiftieth", "fifty", "first", "five", "following", "fortieth", "forty", "four",
+    "fourteen", "fourteenth", "fourth", "from", "gospel", "guys", "here", "hours", "hundred",
+    "i", "ii", "iii", "in", "jn", "job", "john", "judges", "kgs", "kids", "kings", "letter",
+    "mark", "me", "men", "minutes", "months", "more", "nd", "next", "nine", "nineteen",
+    "nineteenth", "ninetieth", "ninety", "ninth", "numbers", "o", "of", "oh", "one", "or",
+    "other", "over", "people", "pet", "peter", "preceding", "previous", "prior", "prophecy",
+    "psalmist", "questions", "rd", "reasons", "sam", "samuel", "second", "seven", "seventeen",
+    "seventeenth", "seventh", "seventieth", "seventy", "six", "sixteen", "sixteenth", "sixth",
+    "sixtieth", "sixty", "song", "st", "start", "starting", "ten", "tenth", "th", "the",
+    "there", "thess", "thessalonians", "things", "third", "thirteen", "thirteenth", "thirtieth",
+    "thirty", "three", "through", "thru", "till", "tim", "times", "timothy", "to", "twelfth",
+    "twelve", "twentieth", "twenty", "two", "until", "us", "v", "verse", "verses", "vs", "vv",
+    "ways", "weeks", "with", "women", "years", "zero",
+];
+
+/// Whether a word that has begun like this, and may still grow, is one that no rule looks
+/// for, however it ends: "say" may become "says", but never part of a reference. "Six" may
+/// become "sixteen", and "the" may become "there".
+pub(crate) fn never_known(begun: &str) -> bool {
+    let begun = begun.to_lowercase();
+    !begun.is_empty()
+        && begun.chars().all(char::is_alphabetic)
+        && !KNOWN_WORDS.iter().any(|w| w.starts_with(&begun))
+        && !table().any_word(|w| w.starts_with(&begun))
+}
+
 /// The tokens heard so far. It remembers whether a rule looked past the last one,
 /// which means its answer could change with the next words.
 pub(crate) struct Toks<'a> {
@@ -1638,4 +1672,43 @@ pub(crate) fn chapter_after_verse(toks: &Toks, i: usize) -> Option<(u16, usize)>
         return None;
     }
     Some((n.value as u16, n.next))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_word_the_rules_look_for_is_known() {
+        for source in [include_str!("detect.rs"), include_str!("session.rs")] {
+            let rules = source.split("#[cfg(test)]").next().unwrap();
+            for line in rules.lines() {
+                let line = line.split("//").next().unwrap().trim();
+                if line.starts_with("#[") {
+                    continue;
+                }
+                for word in line.split('"').skip(1).step_by(2) {
+                    if !word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase()) {
+                        assert!(
+                            KNOWN_WORDS.contains(&word),
+                            "\"{word}\" is not in KNOWN_WORDS"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_a_word_may_become() {
+        for word in ["says", "say", "David", "it", "looks"] {
+            assert!(never_known(word), "{word}");
+        }
+        // sixteen, through, there, verses, and, hebrews, eighteen, psalms, in; and marks.
+        for word in [
+            "six", "thr", "the", "Verse", "a", "He", "eight", "Psal", "I", "", "-", "28",
+        ] {
+            assert!(!never_known(word), "{word}");
+        }
+    }
 }

@@ -258,6 +258,11 @@ impl BookTable {
             .map(|(_, v)| v.as_slice())
     }
 
+    /// Is there such a word in any name?
+    pub fn any_word(&self, is: impl Fn(&str) -> bool) -> bool {
+        self.entries.iter().any(|(w, _)| w.iter().any(|w| is(w)))
+    }
+
     /// Do these words begin a longer name?
     pub fn starts_name(&self, words: &[&str]) -> bool {
         self.entries

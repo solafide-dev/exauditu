@@ -17,6 +17,12 @@ pub trait Plugin: Send {
     fn configure(&mut self, settings: &Settings) -> Result<(), String>;
     /// Called with each piece of settled text, in order.
     fn on_text(&mut self, piece: &Piece) -> Vec<Detection>;
+    /// The next word has begun, but may still grow: "six" may become "sixteen". Return what
+    /// that already settles, if anything. The word comes in `on_text` once it is whole.
+    /// Only a plugin that wants to be half a second quicker needs this.
+    fn on_next(&mut self, _begun: &str) -> Vec<Detection> {
+        Vec::new()
+    }
     /// A long pause, or listening stopped: report anything held back.
     fn flush(&mut self) -> Vec<Detection>;
     /// A new session: forget everything.

@@ -23,6 +23,7 @@ It is in the crate `exauditu-plugin`, in `crates/exauditu-plugin/src/lib.rs`.
 | `info` | At any time | Says what the plugin is: its name, the details its detections carry, its settings, and an example |
 | `configure` | At the start, and when the user changes a setting | Takes the settings. On a mistake it returns a sentence for the user, and changes nothing. |
 | `on_text` | About twice a second while someone speaks | Takes the next piece of text and returns what was noticed |
+| `on_next` | When the next word has begun, and may still grow: "six" may become "sixteen" | Returns what that already settles. You can leave it out; it only makes a detection come sooner. |
 | `flush` | At a pause of a few seconds, and when listening stops | Returns anything that was held back, waiting for more words |
 | `reset` | When a new session begins | Forgets everything that was said |
 

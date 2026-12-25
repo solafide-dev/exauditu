@@ -231,6 +231,12 @@ impl Hub {
         self.inner.ask_plugins(|p| p.on_text(piece));
     }
 
+    /// The next word has begun, but may still grow. A plugin may know by it that what came
+    /// before is complete.
+    pub fn on_next(&self, begun: &str) {
+        self.inner.ask_plugins(|p| p.on_next(begun));
+    }
+
     /// The speaker has paused: settle what the plugins hold back.
     pub fn flush(&self) {
         self.inner.save(|log, _| log.pause());

@@ -44,6 +44,7 @@ pub trait Plugin: Send {
     fn info(&self) -> PluginInfo;
     fn configure(&mut self, settings: &Settings) -> Result<(), String>;
     fn on_text(&mut self, piece: &Piece) -> Vec<Detection>;
+    fn on_next(&mut self, begun: &str) -> Vec<Detection> { vec![] } // the next word, which may still grow
     fn flush(&mut self) -> Vec<Detection>;
     fn reset(&mut self);
 }
@@ -103,6 +104,7 @@ impl Hub {
     // Listening
     pub fn start_session(&self) -> Result<Option<PathBuf>, String>; // the log's path. On Err listening still works, unlogged.
     pub fn on_text(&self, piece: &Piece);
+    pub fn on_next(&self, begun: &str);                             // optional: only makes detections come sooner
     pub fn flush(&self);
     pub fn end_session(&self);
     pub fn reset(&self);                                            // start_session does this too
